@@ -23,6 +23,7 @@
 - **Disc capacity validation** — Pre-build estimates and post-transcode hard gates for DVD-5 (4.37 GB) and DVD-9 (7.95 GB)
 - **Cross-platform burning** — IMAPI2 on Windows, growisofs on Linux, with ImgBurn as an opt-in fallback
 - **Build-only mode** — Author a VIDEO_TS folder and ISO without burning, then test with VLC
+- **Web export** — [Export the DVD menu experience](docs/web-export.md) as a self-contained HTML/CSS/JS folder with working YouTube embeds (upload or zip-and-email)
 
 ## Requirements
 
@@ -65,8 +66,10 @@ src/
   TubeBurn.Domain/         Domain models (no external dependencies)
   TubeBurn.DvdAuthoring/   Native DVD authoring engine (no external dependencies)
   TubeBurn.Infrastructure/  External tool wrappers (ffmpeg, yt-dlp, SkiaSharp, IMAPI2)
+  TubeBurn.WebExport/      CLI exporter: DVD menu experience → self-contained HTML/CSS/JS folder
 tests/
   TubeBurn.Tests/          xUnit integration and unit tests
+  TubeBurn.WebExport.Tests/ xUnit tests for the web exporter
   TubeBurn.DesktopUiTests/ FlaUI desktop automation (Windows, opt-in)
 reference/
   dvdauthor/               Original dvdauthor C source (porting reference)

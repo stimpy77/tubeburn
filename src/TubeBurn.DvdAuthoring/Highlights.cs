@@ -59,20 +59,43 @@ public sealed class MenuHighlightPlanner
 
     /// <summary>
     /// Builds video-select menu pages for a channel with full navigation and commands.
-    /// Layout: full-width rows stacked vertically, one row per video.
+    /// Delegates to the source-neutral overload; kept for existing callers bound to ChannelProject.
     /// </summary>
     public List<MenuPage> BuildVideoSelectPages(
         ChannelProject channel, int vtsNumber, int videosPerPage = 0, bool isMultiChannel = false,
         bool useChapterNavigation = false)
     {
         ArgumentNullException.ThrowIfNull(channel);
+        return BuildVideoSelectPages(
+            channel.Videos, channel.DisplayName,
+            channel.BannerImagePath, channel.AvatarImagePath,
+            vtsNumber, videosPerPage, isMultiChannel, useChapterNavigation);
+    }
+
+    /// <summary>
+    /// Builds video-select menu pages from a raw video list. Source-neutral overload that
+    /// accepts any grouping of videos — decouples menu composition from ChannelProject so
+    /// custom cross-channel playlists can reuse the same layout/navigation/command logic.
+    /// Layout: full-width rows stacked vertically, one row per video.
+    /// </summary>
+    public List<MenuPage> BuildVideoSelectPages(
+        IReadOnlyList<VideoSource> videos,
+        string displayName,
+        string bannerImagePath,
+        string avatarImagePath,
+        int vtsNumber,
+        int videosPerPage = 0,
+        bool isMultiChannel = false,
+        bool useChapterNavigation = false)
+    {
+        ArgumentNullException.ThrowIfNull(videos);
 
         // Default videos per page based on safe area
         if (videosPerPage <= 0)
             videosPerPage = MaxVideoRowsNtsc; // conservative default; PAL could fit more
 
         var pages = new List<MenuPage>();
-        var batches = channel.Videos.Chunk(videosPerPage).ToList();
+        var batches = videos.Chunk(videosPerPage).ToList();
 
         for (var pageIndex = 0; pageIndex < batches.Count; pageIndex++)
         {
@@ -141,9 +164,9 @@ public sealed class MenuHighlightPlanner
             buttons = AssignNavigation(buttons);
 
             pages.Add(new MenuPage(
-                channel.DisplayName, pageNumber, buttons,
-                channel.BannerImagePath, MenuPageType.VideoSelect,
-                AvatarImagePath: channel.AvatarImagePath));
+                displayName, pageNumber, buttons,
+                bannerImagePath, MenuPageType.VideoSelect,
+                AvatarImagePath: avatarImagePath));
         }
 
         return pages;

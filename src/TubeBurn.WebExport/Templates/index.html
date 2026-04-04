@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title><!--__MENU_TITLE__--></title>
+  <meta name="generator" content="TubeBurn WebExport">
+  <meta name="project" content="<!--__PROJECT_NAME__-->">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <!-- Open Sans at normal width + two weights. Condensed axis intentionally NOT requested:
+       Skia renders SemiCondensed (87.5%) at 720×480 which the DVD player stretches 32/27 to
+       854×480, producing ~103.8% visual width on screen. Our canvas is already 854×480, so
+       normal-width Open Sans most closely matches what hardware DVD playback shows. -->
+  <link href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <script>window.__tubeburn_data = /*__TUBEBURN_DATA__*/null;</script>
+</head>
+<body>
+  <header class="remote" role="toolbar" aria-label="DVD remote controls">
+    <div class="remote-buttons">
+      <button type="button" class="remote-btn" data-action="top-menu" data-test-id="remote-top-menu"
+              title="Title / Top Menu — return to channel select (key: T or Home)">
+        <span class="remote-icon" aria-hidden="true">⎚</span>
+        <span class="remote-label">Top Menu</span>
+      </button>
+      <button type="button" class="remote-btn" data-action="menu" data-test-id="remote-menu"
+              title="Menu — return to current channel's video select (key: M or Esc)">
+        <span class="remote-icon" aria-hidden="true">☰</span>
+        <span class="remote-label">Menu</span>
+      </button>
+      <button type="button" class="remote-btn" data-action="fullscreen" data-test-id="remote-fullscreen"
+              title="Fullscreen toggle (key: F)">
+        <span class="remote-icon" aria-hidden="true">⛶</span>
+        <span class="remote-label">Fullscreen</span>
+      </button>
+    </div>
+    <div class="breadcrumb" data-test-id="breadcrumb" aria-live="polite"></div>
+  </header>
+
+  <main class="stage-wrap">
+    <div class="stage" id="stage" data-test-id="stage" tabindex="0" role="application" aria-label="DVD menu">
+      <!-- Menu pages rendered here -->
+      <div class="menu-layer" id="menu-layer" data-test-id="menu-layer"></div>
+      <!-- YT embed mounted here on playback -->
+      <div class="player-layer" id="player-layer" data-test-id="player-layer" hidden></div>
+      <!-- Next-chapter overlay during playback -->
+      <button type="button" class="next-overlay" id="next-overlay" data-test-id="next-overlay" hidden
+              title="Next video (key: N)">&gt;&gt;|</button>
+    </div>
+  </main>
+
+  <noscript>
+    <div class="noscript-notice">
+      This DVD menu experience requires JavaScript.
+    </div>
+  </noscript>
+
+  <script src="https://www.youtube.com/iframe_api"></script>
+  <script src="app.js"></script>
+</body>
+</html>

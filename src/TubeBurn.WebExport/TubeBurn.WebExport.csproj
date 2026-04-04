@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>TubeBurn.WebExport</RootNamespace>
+    <AssemblyName>TubeBurn.WebExport</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TubeBurn.Domain\TubeBurn.Domain.csproj" />
+    <ProjectReference Include="..\TubeBurn.DvdAuthoring\TubeBurn.DvdAuthoring.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Templates\index.html" LogicalName="TubeBurn.WebExport.Templates.index.html" />
+    <EmbeddedResource Include="Templates\styles.css" LogicalName="TubeBurn.WebExport.Templates.styles.css" />
+    <EmbeddedResource Include="Templates\app.js" LogicalName="TubeBurn.WebExport.Templates.app.js" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="TubeBurn.WebExport.Tests" />
+  </ItemGroup>
+
+</Project>
