@@ -1222,7 +1222,7 @@ public sealed class MainWindowViewModel : ObservableObject
 
         if (isMultiChannel)
         {
-            pages.Add(planner.BuildChannelSelectPage(project.Channels, project.Settings.MenuTitle));
+            pages.AddRange(planner.BuildChannelSelectPages(project.Channels, project.Settings.MenuTitle));
         }
 
         for (var i = 0; i < project.Channels.Count; i++)

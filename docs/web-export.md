@@ -69,7 +69,7 @@ All chrome buttons are also mouse-clickable. All stage buttons respond to click 
 ## Mapping to the DVD
 
 ### Layout is driven by `MenuHighlightPlanner`
-The WebExport calls the same `MenuHighlightPlanner.BuildChannelSelectPage` and `BuildVideoSelectPages` methods used by the native DVD authoring pipeline. Button positions, pagination (6 videos/page NTSC), and nav row composition (`< Prev` / `Back` / `Next >`) are byte-identical to the DVD.
+The WebExport calls the same `MenuHighlightPlanner.BuildChannelSelectPages` and `BuildVideoSelectPages` methods used by the native DVD authoring pipeline. Button positions, pagination (6 items/page NTSC), and nav row composition (`< Prev` / `Back` / `Next >`) are byte-identical to the DVD.
 
 ### Coordinate scaling
 Skia's 720×480 native button coords are scaled to 854×480 (anamorphic 16:9) in `DataModelBuilder`:
@@ -83,7 +83,8 @@ Skia's 720×480 native button coords are scaled to 854×480 (anamorphic 16:9) in
 |---|---|
 | `JumpSsVtsm(target)` | `{kind:"navSection", section: target-1, page: 0}` |
 | `JumpSsVmgm(_)` | `{kind:"navTop"}` |
-| `LinkPgcn(pgcn)` | `{kind:"navSection", section: current, page: pgcn-1}` |
+| `LinkPgcn(pgcn)` (L2) | `{kind:"navSection", section: current, page: pgcn-1}` |
+| `LinkPgcn(pgcn)` (L1) | `{kind:"navTopPage", page: pgcn-1}` |
 | `JumpVtsTt(n)` / `JumpVtsPtt(n)` | `{kind:"playVideo", videoIndex: n-1}` |
 | `Exit` | `{kind:"navTop"}` |
 

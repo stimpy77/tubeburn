@@ -169,10 +169,11 @@ public sealed class UiAutomationTests
         Assert.Equal("avatar-b.jpg", rebuilt.Channels[1].AvatarImagePath);
 
         var planner = new MenuHighlightPlanner();
-        var channelSelectPage = planner.BuildChannelSelectPage(rebuilt.Channels, "Select Channel");
+        var channelSelectPages = planner.BuildChannelSelectPages(rebuilt.Channels, "Select Channel");
 
-        Assert.Equal("avatar-a.jpg", channelSelectPage.Buttons[0].ThumbnailPath);
-        Assert.Equal("avatar-b.jpg", channelSelectPage.Buttons[1].ThumbnailPath);
+        Assert.Single(channelSelectPages);
+        Assert.Equal("avatar-a.jpg", channelSelectPages[0].Buttons[0].ThumbnailPath);
+        Assert.Equal("avatar-b.jpg", channelSelectPages[0].Buttons[1].ThumbnailPath);
     }
 
     private static MainWindow CreateWindow()

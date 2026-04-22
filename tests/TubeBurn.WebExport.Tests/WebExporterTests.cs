@@ -40,8 +40,8 @@ public sealed class WebExporterTests : IDisposable
 
         var data = ExtractData(indexHtml);
         Assert.False(data.GetProperty("isMultiChannel").GetBoolean());
-        // Single-channel: no L1 page is emitted.
-        Assert.Equal(JsonValueKind.Null, data.GetProperty("channelSelectPage").ValueKind);
+        // Single-channel: no L1 pages are emitted.
+        Assert.Equal(JsonValueKind.Null, data.GetProperty("channelSelectPages").ValueKind);
     }
 
     [Fact]
@@ -58,8 +58,10 @@ public sealed class WebExporterTests : IDisposable
         var data = ExtractData(File.ReadAllText(Path.Combine(result.OutputPath, "index.html")));
         Assert.True(data.GetProperty("isMultiChannel").GetBoolean());
 
-        var l1 = data.GetProperty("channelSelectPage");
-        Assert.Equal(JsonValueKind.Object, l1.ValueKind);
+        var l1Pages = data.GetProperty("channelSelectPages");
+        Assert.Equal(JsonValueKind.Array, l1Pages.ValueKind);
+        Assert.Equal(1, l1Pages.GetArrayLength());
+        var l1 = l1Pages[0];
         Assert.Equal("channelSelect", l1.GetProperty("type").GetString());
         Assert.Equal(2, l1.GetProperty("buttons").GetArrayLength());
 
@@ -69,6 +71,47 @@ public sealed class WebExporterTests : IDisposable
             var page0Buttons = section.GetProperty("pages")[0].GetProperty("buttons").EnumerateArray().ToList();
             Assert.Contains(page0Buttons, b => b.GetProperty("id").GetString()!.StartsWith("back-"));
         }
+    }
+
+    [Fact]
+    public async Task ExportAsync_ManyChannels_EmitsMultiPageChannelSelect()
+    {
+        // 13 channels → 3 channel-select pages (6 + 6 + 1)
+        var project = BuildProject(channelCount: 13, videosPerChannel: 1);
+        var projectPath = WriteProjectJson(project);
+
+        var result = await new WebExporter().ExportAsync(projectPath, _workDir);
+
+        Assert.Equal(13, result.SectionCount);
+
+        var data = ExtractData(File.ReadAllText(Path.Combine(result.OutputPath, "index.html")));
+        Assert.True(data.GetProperty("isMultiChannel").GetBoolean());
+
+        var l1Pages = data.GetProperty("channelSelectPages");
+        Assert.Equal(3, l1Pages.GetArrayLength());
+
+        // Page 1: 6 channel buttons + 1 Next nav = 7 total buttons
+        var p0Btns = l1Pages[0].GetProperty("buttons");
+        Assert.Equal(7, p0Btns.GetArrayLength());
+        Assert.True(p0Btns.EnumerateArray().Any(b => b.GetProperty("id").GetString()!.StartsWith("next-")));
+        Assert.False(p0Btns.EnumerateArray().Any(b => b.GetProperty("id").GetString()!.StartsWith("prev-")));
+
+        // Page 2: 6 channel buttons + Prev + Next = 8 total buttons
+        var p1Btns = l1Pages[1].GetProperty("buttons");
+        Assert.Equal(8, p1Btns.GetArrayLength());
+        Assert.True(p1Btns.EnumerateArray().Any(b => b.GetProperty("id").GetString()!.StartsWith("prev-")));
+        Assert.True(p1Btns.EnumerateArray().Any(b => b.GetProperty("id").GetString()!.StartsWith("next-")));
+
+        // Page 3: 1 channel button + 1 Prev nav = 2 total buttons
+        var p2Btns = l1Pages[2].GetProperty("buttons");
+        Assert.Equal(2, p2Btns.GetArrayLength());
+        Assert.True(p2Btns.EnumerateArray().Any(b => b.GetProperty("id").GetString()!.StartsWith("prev-")));
+        Assert.False(p2Btns.EnumerateArray().Any(b => b.GetProperty("id").GetString()!.StartsWith("next-")));
+
+        // Nav buttons emit navTopPage actions
+        var nextBtn = p0Btns.EnumerateArray().First(b => b.GetProperty("id").GetString()!.StartsWith("next-"));
+        Assert.Equal("navTopPage", nextBtn.GetProperty("action").GetProperty("kind").GetString());
+        Assert.Equal(1, nextBtn.GetProperty("action").GetProperty("page").GetInt32());
     }
 
     [Fact]
@@ -108,9 +151,9 @@ public sealed class WebExporterTests : IDisposable
         var data = ExtractData(File.ReadAllText(Path.Combine(result.OutputPath, "index.html")));
         Assert.Equal(0, data.GetProperty("sections").GetArrayLength());
         Assert.False(data.GetProperty("isMultiChannel").GetBoolean());
-        // Zero channels treated as single-channel (no L1): BuildChannelSelectPage succeeds
-        // but the page is intentionally not emitted into the data model.
-        Assert.Equal(JsonValueKind.Null, data.GetProperty("channelSelectPage").ValueKind);
+        // Zero channels treated as single-channel (no L1): BuildChannelSelectPages succeeds
+        // but the pages are intentionally not emitted into the data model.
+        Assert.Equal(JsonValueKind.Null, data.GetProperty("channelSelectPages").ValueKind);
     }
 
     [Fact]

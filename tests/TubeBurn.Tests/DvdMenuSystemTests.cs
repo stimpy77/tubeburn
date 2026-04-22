@@ -282,12 +282,91 @@ public sealed class DvdMenuSystemTests
         };
 
         var planner = new MenuHighlightPlanner();
-        var page = planner.BuildChannelSelectPage(channels);
+        var pages = planner.BuildChannelSelectPages(channels);
 
+        Assert.Single(pages);
+        var page = pages[0];
         Assert.Equal(MenuPageType.ChannelSelect, page.Type);
         Assert.Equal(2, page.Buttons.Count);
         Assert.All(page.Buttons, b =>
             Assert.Equal(DvdButtonCommandKind.JumpSsVtsm, b.ActivateCommand.Kind));
+    }
+
+    [Fact]
+    public void MenuPlanner_paginates_channel_select_when_exceeding_limit()
+    {
+        // 13 channels at 6 per page → 3 pages (6 + 6 + 1)
+        var channels = Enumerable.Range(1, 13)
+            .Select(i => new ChannelProject($"Ch{i}", "", "", [MakeVideo($"V{i}")]))
+            .ToList();
+
+        var planner = new MenuHighlightPlanner();
+        var pages = planner.BuildChannelSelectPages(channels);
+
+        Assert.Equal(3, pages.Count);
+        Assert.Equal(6, pages[0].Buttons.Count(b => b.ActivateCommand.Kind == DvdButtonCommandKind.JumpSsVtsm));
+        Assert.Equal(6, pages[1].Buttons.Count(b => b.ActivateCommand.Kind == DvdButtonCommandKind.JumpSsVtsm));
+        Assert.Equal(1, pages[2].Buttons.Count(b => b.ActivateCommand.Kind == DvdButtonCommandKind.JumpSsVtsm));
+
+        // Page 1: Next only. Page 2: Prev + Next. Page 3: Prev only.
+        Assert.Single(pages[0].Buttons.Where(b => b.Id.StartsWith("next-")));
+        Assert.Empty(pages[0].Buttons.Where(b => b.Id.StartsWith("prev-")));
+        Assert.Single(pages[1].Buttons.Where(b => b.Id.StartsWith("next-")));
+        Assert.Single(pages[1].Buttons.Where(b => b.Id.StartsWith("prev-")));
+        Assert.Empty(pages[2].Buttons.Where(b => b.Id.StartsWith("next-")));
+        Assert.Single(pages[2].Buttons.Where(b => b.Id.StartsWith("prev-")));
+    }
+
+    [Fact]
+    public void IfoWriter_vmgm_pgc_cell_sectors_differ_across_pages()
+    {
+        var planner = new MenuHighlightPlanner();
+        var channels = Enumerable.Range(1, 13)
+            .Select(i => new ChannelProject($"Ch{i}", "", "", [MakeVideo($"V{i}")]))
+            .ToList();
+        var pages = planner.BuildChannelSelectPages(channels);
+
+        // Simulate VOB sector offsets: page 0 at sector 0, page 1 at sector 5, page 2 at sector 10
+        var sectorOffsets = new List<int> { 0, 5, 10 };
+        var totalSectors = 15;
+
+        var vtsIfo = DvdIfoWriter.WriteVtsIfo(VideoStandard.Ntsc, [170_000L]);
+        var vmgIfo = DvdIfoWriter.WriteVmgIfo(
+            1, VideoStandard.Ntsc, [vtsIfo],
+            menuPages: pages,
+            menuVobSectors: totalSectors,
+            menuPageSectorOffsets: sectorOffsets);
+
+        // Locate VMGM_PGCI_UT at VMG MAT offset 0xC8
+        var vmgmPgciUtSec = BinaryPrimitives.ReadUInt32BigEndian(vmgIfo.AsSpan(0xC8));
+        Assert.True(vmgmPgciUtSec > 0, "VMGM_PGCI_UT sector should be non-zero");
+
+        var pgciUtBase = (int)vmgmPgciUtSec * 2048;
+        var luOffset = BinaryPrimitives.ReadUInt32BigEndian(vmgIfo.AsSpan(pgciUtBase + 12));
+        var luBase = pgciUtBase + (int)luOffset;
+        var srpCount = BinaryPrimitives.ReadUInt16BigEndian(vmgIfo.AsSpan(luBase));
+
+        // VMGM has 1 extra title menu SRP + 3 page SRPs = 4
+        Assert.Equal(4, srpCount);
+
+        // Read first_sector from each PGC's cell playback
+        var firstSectors = new List<uint>();
+        for (var i = 0; i < pages.Count; i++)
+        {
+            // SRP[1+i] (skip title menu SRP at index 0) → PGC offset
+            var srpOff = luBase + 8 + (1 + i) * 8;
+            var pgcOff = BinaryPrimitives.ReadUInt32BigEndian(vmgIfo.AsSpan(srpOff + 4));
+            var pgcBase = luBase + (int)pgcOff;
+
+            // cell_playback_offset at PGC+0xE8, then cell first_sector at cpb+8
+            var cpbOff = BinaryPrimitives.ReadUInt16BigEndian(vmgIfo.AsSpan(pgcBase + 0xE8));
+            var firstSector = BinaryPrimitives.ReadUInt32BigEndian(vmgIfo.AsSpan(pgcBase + cpbOff + 8));
+            firstSectors.Add(firstSector);
+        }
+
+        Assert.Equal(0u, firstSectors[0]);
+        Assert.Equal(5u, firstSectors[1]);
+        Assert.Equal(10u, firstSectors[2]);
     }
 
     [Fact]

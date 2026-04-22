@@ -27,6 +27,11 @@ internal static class WebCommandMapper
 
         // Intra-section pagination: Target is the 1-based PGC number, which
         // equals page number in our menu authoring convention.
+        // When currentSectionIndex == -1 we are paginating within the L1
+        // channel-select menu, so emit navTopPage instead of navSection.
+        DvdButtonCommandKind.LinkPgcn when currentSectionIndex == -1 => new WebAction(
+            Kind: "navTopPage", Section: null, Page: cmd.Target - 1, VideoIndex: null),
+
         DvdButtonCommandKind.LinkPgcn => new WebAction(
             Kind: "navSection", Section: currentSectionIndex, Page: cmd.Target - 1, VideoIndex: null),
 

@@ -62,8 +62,10 @@ internal sealed class DataModelBuilder
                 Pages: pageDtos));
         }
 
-        var channelSelectPage = _planner.BuildChannelSelectPage(project.Channels, project.Settings.MenuTitle);
-        var channelSelectDto = isMultiChannel ? BuildPageDto(channelSelectPage, sectionIndex: -1) : null;
+        var channelSelectPages = _planner.BuildChannelSelectPages(project.Channels, project.Settings.MenuTitle);
+        var channelSelectDtos = isMultiChannel
+            ? channelSelectPages.Select(p => BuildPageDto(p, sectionIndex: -1)).ToList()
+            : null;
 
         return new WebDataModel(
             ProjectName: project.Name,
@@ -75,7 +77,7 @@ internal sealed class DataModelBuilder
             CanvasWidth: CssWidth,
             CanvasHeight: CssHeight,
             Sections: sectionDtos,
-            ChannelSelectPage: channelSelectDto);
+            ChannelSelectPages: channelSelectDtos);
     }
 
     private WebPageDto BuildPageDto(MenuPage page, int sectionIndex)
@@ -177,7 +179,7 @@ internal sealed class DataModelBuilder
 internal sealed record WebDataModel(
     string ProjectName, string MenuTitle, string EndOfVideoAction, string NextChapterAction,
     bool IsMultiChannel, string VideoStandard, int CanvasWidth, int CanvasHeight,
-    IReadOnlyList<WebSectionDto> Sections, WebPageDto? ChannelSelectPage);
+    IReadOnlyList<WebSectionDto> Sections, IReadOnlyList<WebPageDto>? ChannelSelectPages);
 
 internal sealed record WebSectionDto(
     string Slug, string DisplayName, string BannerPath, string AvatarPath,

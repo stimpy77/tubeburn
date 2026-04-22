@@ -187,9 +187,10 @@ public sealed class NativeAuthoringPipeline : IDvdAuthoringBackend
                     var spuPacket = BuildSpuPacket(page.Buttons, standard);
 
                     var tempVobPath = Path.Combine(menuWorkDir, $"{vtsTag}_menu_p{page.PageNumber}.vob");
+                    var cellId = page.PageNumber; // 1-based cell within the single menu VOB
                     await MenuVobBuilder.BuildAsync(
                         bgPath, spuPacket, page.Buttons, standard, tempVobPath, cancellationToken,
-                        navPackLbn: pageSector);
+                        navPackLbn: pageSector, cellId: cellId);
 
                     var tempData = await File.ReadAllBytesAsync(tempVobPath, cancellationToken);
                     await menuVobStream.WriteAsync(tempData, cancellationToken);
@@ -264,19 +265,38 @@ public sealed class NativeAuthoringPipeline : IDvdAuthoringBackend
         // Build VMG (Video Manager)
         int vmgMenuVobSectors = 0;
         IReadOnlyList<MenuPage>? channelSelectPages = null;
+        var vmgPageSectorOffsets = new List<int>();
 
         if (isMultiChannel)
         {
-            // Build channel-select menu
-            var channelPage = _highlightPlanner.BuildChannelSelectPage(project.Channels, project.Settings.MenuTitle);
-            channelSelectPages = [channelPage];
-
-            var bgPath = await MenuRenderer!(menuWorkDir, channelPage, standard, cancellationToken);
-            var spuPacket = BuildSpuPacket(channelPage.Buttons, standard);
+            // Build channel-select menu (may be multiple pages when many channels)
+            var channelPages = _highlightPlanner.BuildChannelSelectPages(project.Channels, project.Settings.MenuTitle);
+            channelSelectPages = channelPages;
 
             var vmgMenuVobPath = Path.Combine(videoTsDirectory, "VIDEO_TS.VOB");
-            var vmgMenuVobSize = await MenuVobBuilder.BuildAsync(
-                bgPath, spuPacket, channelPage.Buttons, standard, vmgMenuVobPath, cancellationToken);
+            long vmgMenuVobSize = 0;
+
+            await using var vmgVobStream = new FileStream(vmgMenuVobPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+
+            foreach (var page in channelPages)
+            {
+                var pageSector = (int)(vmgMenuVobSize / 2048);
+                vmgPageSectorOffsets.Add(pageSector);
+
+                var bgPath = await MenuRenderer!(menuWorkDir, page, standard, cancellationToken);
+                var spuPacket = BuildSpuPacket(page.Buttons, standard);
+
+                var tempVobPath = Path.Combine(menuWorkDir, $"VMG_menu_p{page.PageNumber}.vob");
+                var cellId = page.PageNumber; // 1-based cell within the single VMGM VOB
+                await MenuVobBuilder.BuildAsync(
+                    bgPath, spuPacket, page.Buttons, standard, tempVobPath, cancellationToken,
+                    navPackLbn: pageSector, cellId: cellId);
+
+                var tempBytes = await File.ReadAllBytesAsync(tempVobPath, cancellationToken);
+                await vmgVobStream.WriteAsync(tempBytes, cancellationToken);
+                vmgMenuVobSize += tempBytes.Length;
+            }
+
             vmgMenuVobSectors = (int)(vmgMenuVobSize / 2048);
         }
 
@@ -291,7 +311,8 @@ public sealed class NativeAuthoringPipeline : IDvdAuthoringBackend
             menuPages: channelSelectPages,
             menuVobSectors: vmgMenuVobSectors,
             hasVtsmMenus: true,
-            chaptersPerTitle: chaptersPerTitle);
+            chaptersPerTitle: chaptersPerTitle,
+            menuPageSectorOffsets: vmgPageSectorOffsets.Count > 0 ? vmgPageSectorOffsets : null);
 
         await File.WriteAllBytesAsync(Path.Combine(videoTsDirectory, "VIDEO_TS.IFO"), vmgIfo, cancellationToken);
         await File.WriteAllBytesAsync(Path.Combine(videoTsDirectory, "VIDEO_TS.BUP"), vmgIfo, cancellationToken);

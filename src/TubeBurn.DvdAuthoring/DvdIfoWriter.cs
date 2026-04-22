@@ -33,7 +33,8 @@ public static class DvdIfoWriter
         IReadOnlyList<MenuPage>? menuPages = null,
         int menuVobSectors = 0,
         bool hasVtsmMenus = false,
-        IReadOnlyList<int>? chaptersPerTitle = null)
+        IReadOnlyList<int>? chaptersPerTitle = null,
+        IReadOnlyList<int>? menuPageSectorOffsets = null)
     {
         var hasVmgmMenu = menuPages is not null && menuPages.Count > 0;
         var fps = standard == VideoStandard.Ntsc ? 30 : 25;
@@ -183,7 +184,7 @@ public static class DvdIfoWriter
         if (hasVmgmMenu)
         {
             WriteMenuPgciUt(buffer.AsSpan(vmgmPgciUtSec * SectorSize),
-                menuPages!, standard, null, menuVobSectors, isVmgm: true);
+                menuPages!, standard, menuPageSectorOffsets, menuVobSectors, isVmgm: true);
         }
 
         return buffer;
@@ -661,11 +662,10 @@ public static class DvdIfoWriter
         var fps = standard == VideoStandard.Ntsc ? 30 : 25;
         var pgcCount = menuPages.Count;
 
-        // VMGM needs an extra SRP: title menu (0x82) + root menu (0x83), both pointing
-        // to the same first PGC. dvdnav_menu_call(DVD_MENU_Title) checks VMGM directly
-        // without going to VTSM first, unlike DVD_MENU_Root which checks VTSM first.
-        var extraSrpCount = isVmgm ? 1 : 0;
-        var srpCount = pgcCount + extraSrpCount;
+        // One SRP per PGC. The first PGC carries the entry-PGC flag: title menu (0x82)
+        // for VMGM, root menu (0x83) for VTSM. Adding a separate SRP for the title
+        // entry would shift all subsequent PGC numbers by 1 and break LinkPgcn targets.
+        var srpCount = pgcCount;
 
         // Menu PGC structure: still_time=0xFF, pre-cmd=SetHL_BTNN(1), post-cmd=self-loop
         const int menuCmdTblLen = 8 + 1 * 8 + 1 * 8; // 8-byte hdr + 1 pre + 1 post = 24
@@ -682,7 +682,9 @@ public static class DvdIfoWriter
         // Language Unit descriptor (8 bytes)
         dest[8] = 0x65; dest[9] = 0x6E;                       // "en"
         dest[10] = 0x00;                                        // reserved
-        dest[11] = isVmgm ? (byte)0xC0 : (byte)0x40;          // title+root for VMGM, root only for VTSM
+        // LU attributes: VMGM advertises title menu (0x80); VTSM advertises root menu (0x40).
+        // (dvdauthor computes this from all entry types present in PGCs.)
+        dest[11] = isVmgm ? (byte)0x80 : (byte)0x40;
         Write32(dest, 12, 16);                                  // offset to LU data (from PGCI_UT start)
 
         // LU data starts at offset 16
@@ -690,28 +692,17 @@ public static class DvdIfoWriter
         Write16(lu, 0, (ushort)srpCount);                      // nr of PGCs (SRP entries) in this LU
         Write32(lu, 4, (uint)(luDataLen - 1));                 // last_byte of LU
 
-        // SRPs (8 bytes each)
+        // SRPs (8 bytes each) — one per PGC, in order.
         var pgcDataOff = 8 + srpCount * 8;
-        var srpIdx = 0;
-
-        if (isVmgm)
-        {
-            // Title menu SRP (0x82) pointing to first PGC — found by DVD_MENU_Title
-            var titleSrp = lu.Slice(8 + srpIdx * 8, 8);
-            titleSrp[0] = 0x82;                                // entry PGC, title menu (type 2)
-            Write32(titleSrp, 4, (uint)pgcDataOff);            // points to first PGC
-            srpIdx++;
-        }
 
         for (var i = 0; i < pgcCount; i++)
         {
-            var srp = lu.Slice(8 + srpIdx * 8, 8);
-            // entry_id: bit 7 = entry PGC, bits 3-0 = menu_type (3 = root)
-            // VTSM: first PGC is root menu entry (0x83). VMGM: title menu entry already
-            // added above (0x82), so all PGCs in the loop are non-entry (0x00).
-            srp[0] = i == 0 && !isVmgm ? (byte)0x83 : (byte)0x00;
+            var srp = lu.Slice(8 + i * 8, 8);
+            // entry_id: bit 7 = entry PGC, bits 3-0 = menu_type.
+            // First PGC in VMGM is title-menu entry (0x82); in VTSM it is root-menu entry (0x83).
+            // Subsequent PGCs are non-entry pagination pages (0x00).
+            srp[0] = i == 0 ? (isVmgm ? (byte)0x82 : (byte)0x83) : (byte)0x00;
             Write32(srp, 4, (uint)(pgcDataOff + i * menuPgcLen));
-            srpIdx++;
         }
 
         // Menu PGCs
@@ -800,8 +791,8 @@ public static class DvdIfoWriter
 
             // Cell position
             var p = pgc.Slice(cpsOff, 4);
-            Write16(p, 0, (ushort)(i + 1));                     // vob_id
-            p[3] = 1;                                           // cell_id = 1
+            Write16(p, 0, 1);                                    // vob_id (all pages share one VOB)
+            p[3] = (byte)(i + 1);                               // cell_id (increments per page)
         }
     }
 

@@ -173,43 +173,85 @@ public sealed class MenuHighlightPlanner
     }
 
     /// <summary>
-    /// Builds a channel-select menu page for multi-channel projects.
+    /// Builds channel-select menu pages for multi-channel projects.
     /// Layout: full-width rows stacked vertically, one row per channel.
+    /// Paginates when channel count exceeds the safe-area row limit.
     /// </summary>
-    public MenuPage BuildChannelSelectPage(IReadOnlyList<ChannelProject> channels, string? menuTitle = null)
+    public List<MenuPage> BuildChannelSelectPages(IReadOnlyList<ChannelProject> channels, string? menuTitle = null,
+        int channelsPerPage = 0)
     {
         ArgumentNullException.ThrowIfNull(channels);
 
         var title = string.IsNullOrWhiteSpace(menuTitle) ? "Select Channel" : menuTitle;
-        var buttons = new List<MenuButton>();
 
-        // Fill available vertical space with rows — buttons expand to fill, small gap between
-        const int gap = 6;
-        var availableHeight = 400 - SafeTop; // NTSC safe bottom ~400
-        var rowHeight = (availableHeight - (channels.Count - 1) * gap) / Math.Max(channels.Count, 1);
-        rowHeight = Math.Clamp(rowHeight, ButtonHeight, 90);
-        var rowSpacing = rowHeight + gap;
+        if (channelsPerPage <= 0)
+            channelsPerPage = MaxVideoRowsNtsc; // same safe-area limit as video pages
 
-        for (var i = 0; i < channels.Count; i++)
+        var pages = new List<MenuPage>();
+        var batches = channels.Chunk(channelsPerPage).ToList();
+
+        for (var pageIndex = 0; pageIndex < batches.Count; pageIndex++)
         {
-            var y = SafeTop + i * rowSpacing;
-            var vtsNumber = i + 1;
+            var batch = batches[pageIndex];
+            var buttons = new List<MenuButton>();
+            var pageNumber = pageIndex + 1;
 
-            buttons.Add(new MenuButton(
-                $"channel-{i + 1}",
-                SafeLeft, y, ButtonWidth, rowHeight,
-                channels[i].DisplayName,
-                default!,
-                new DvdButtonCommand(DvdButtonCommandKind.JumpSsVtsm, vtsNumber),
-                ThumbnailPath: channels[i].AvatarImagePath,
-                BannerImagePath: channels[i].BannerImagePath));
+            // Fill available vertical space with rows — buttons expand to fill, small gap between
+            const int gap = 6;
+            var availableHeight = 400 - SafeTop; // NTSC safe bottom ~400
+            var rowHeight = (availableHeight - (batch.Length - 1) * gap) / Math.Max(batch.Length, 1);
+            rowHeight = Math.Clamp(rowHeight, ButtonHeight, 90);
+            var rowSpacing = rowHeight + gap;
+
+            for (var i = 0; i < batch.Length; i++)
+            {
+                var globalIndex = pageIndex * channelsPerPage + i;
+                var y = SafeTop + i * rowSpacing;
+                var vtsNumber = globalIndex + 1;
+
+                buttons.Add(new MenuButton(
+                    $"channel-{vtsNumber}",
+                    SafeLeft, y, ButtonWidth, rowHeight,
+                    batch[i].DisplayName,
+                    default!,
+                    new DvdButtonCommand(DvdButtonCommandKind.JumpSsVtsm, vtsNumber),
+                    ThumbnailPath: batch[i].AvatarImagePath,
+                    BannerImagePath: batch[i].BannerImagePath));
+            }
+
+            // Navigation buttons at bottom
+            var navY = SafeTop + batch.Length * rowSpacing + 10;
+            var hasPrev = pageIndex > 0;
+            var hasNext = pageIndex < batches.Count - 1;
+
+            var navButtons = new List<(string id, string label, DvdButtonCommand cmd)>();
+
+            if (hasPrev)
+                navButtons.Add(($"prev-{pageNumber}", "< Prev",
+                    new DvdButtonCommand(DvdButtonCommandKind.LinkPgcn, pageNumber - 1)));
+
+            if (hasNext)
+                navButtons.Add(($"next-{pageNumber}", "Next >",
+                    new DvdButtonCommand(DvdButtonCommandKind.LinkPgcn, pageIndex + 2)));
+
+            var navSpacing = ButtonWidth / Math.Max(navButtons.Count, 1);
+            for (var n = 0; n < navButtons.Count; n++)
+            {
+                var (id, label, cmd) = navButtons[n];
+                buttons.Add(new MenuButton(
+                    id,
+                    SafeLeft + n * navSpacing, navY, NavButtonWidth, NavButtonHeight,
+                    label, default!, cmd));
+            }
+
+            buttons = AssignNavigation(buttons);
+
+            pages.Add(new MenuPage(
+                title, pageNumber, buttons,
+                "", MenuPageType.ChannelSelect));
         }
 
-        buttons = AssignNavigation(buttons);
-
-        return new MenuPage(
-            title, 1, buttons,
-            "", MenuPageType.ChannelSelect);
+        return pages;
     }
 
     /// <summary>

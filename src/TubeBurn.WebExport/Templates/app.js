@@ -196,7 +196,7 @@
   }
 
   function getCurrentPage() {
-    if (currentSectionIndex === -1) return data.channelSelectPage || null;
+    if (currentSectionIndex === -1) return (data.channelSelectPages || [])[currentPageIndex] || null;
     const section = data.sections[currentSectionIndex];
     if (!section) return null;
     return section.pages[currentPageIndex] || null;
@@ -259,17 +259,19 @@
     switch (action.kind) {
       case 'navSection': navigateToSection(action.section, action.page); break;
       case 'navTop': navigateToTop(); break;
+      case 'navTopPage': navigateToTop(action.page); break;
       case 'playVideo': playVideo(action.videoIndex); break;
     }
   }
 
   // ========================= Navigation ========================= //
 
-  function navigateToTop() {
+  function navigateToTop(pageIndex) {
     if (!data.isMultiChannel) return;  // no L1 exists
     exitPlayback();
     currentSectionIndex = -1;
-    currentPageIndex = 0;
+    var maxPage = (data.channelSelectPages || []).length - 1;
+    currentPageIndex = Math.max(0, Math.min(pageIndex || 0, maxPage));
     renderCurrentMenu();
   }
 

@@ -33,7 +33,8 @@ public static class MenuVobBuilder
         VideoStandard standard,
         string outputVobPath,
         CancellationToken cancellationToken,
-        int navPackLbn = 0)
+        int navPackLbn = 0,
+        int cellId = 1)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(backgroundMpegPath);
         ArgumentNullException.ThrowIfNull(spuPacket);
@@ -58,7 +59,7 @@ public static class MenuVobBuilder
 
         // 1. NAV pack with button info
         var navPack = new byte[SectorSize];
-        BuildMenuNavPack(navPack, buttons, standard, totalDataSectors, codec, navPackLbn, videoPts);
+        BuildMenuNavPack(navPack, buttons, standard, totalDataSectors, codec, navPackLbn, videoPts, cellId);
         await output.WriteAsync(navPack, cancellationToken);
         totalWritten += SectorSize;
 
@@ -156,7 +157,7 @@ public static class MenuVobBuilder
     private static void BuildMenuNavPack(
         Span<byte> buf, IReadOnlyList<MenuButton> buttons,
         VideoStandard standard, int totalDataSectors,
-        DvdCommandCodec codec, int navPackLbn = 0, uint videoPts = 0)
+        DvdCommandCodec codec, int navPackLbn = 0, uint videoPts = 0, int cellId = 1)
     {
         buf.Clear();
         var fpsCode = standard == VideoStandard.Ntsc ? (byte)3 : (byte)1;
@@ -293,7 +294,7 @@ public static class MenuVobBuilder
         Write32(buf, 0x41B, (uint)totalDataSectors); // ref3
 
         Write16(buf, 0x41F, 1); // vobu_vob_idn
-        buf[0x422] = 1;          // vobu_c_idn
+        buf[0x422] = (byte)cellId; // vobu_c_idn
 
         // No next/prev VOBU (single-VOBU menu)
         Write32(buf, 0x4F1, 0x3FFFFFFF); // next video VOBU
