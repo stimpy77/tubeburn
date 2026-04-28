@@ -217,6 +217,10 @@
                                     <StackPanel Grid.Column="1" Grid.Row="0" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
                                         <TextBlock Classes="muted" Text="Fetching metadata..."
                                                    IsVisible="{Binding IsMetadataBusy}" VerticalAlignment="Center" />
+                                        <CheckBox Content="Group playlists as channels"
+                                                  IsChecked="{Binding GroupPlaylistsAsChannels, Mode=TwoWay}"
+                                                  VerticalAlignment="Center"
+                                                  ToolTip.Tip="When checked, a queued YouTube playlist becomes a single main-menu button with its own submenu. When unchecked, the playlist is expanded into individual videos grouped by their host channel." />
                                         <Button x:Name="ImportUrlsButton" Classes="secondary" Click="OnImportUrlsClick" Content="Import File"
                                                 IsEnabled="{Binding !IsMetadataBusy}" />
                                         <Button x:Name="AddUrlsButton" Classes="secondary" Click="OnAddUrlsClick" Content="Add to Queue"
@@ -282,7 +286,15 @@
                                                                     Click="OnMoveQueueItemDownClick" />
                                                         </StackPanel>
                                                         <StackPanel Grid.Column="1">
-                                                            <TextBlock FontSize="16" FontWeight="SemiBold" Text="{Binding Title}" />
+                                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                                <TextBlock FontSize="16" FontWeight="SemiBold" Text="{Binding Title}" />
+                                                                <Border Background="#2D3B6B" CornerRadius="3" Padding="6,1"
+                                                                        VerticalAlignment="Center"
+                                                                        IsVisible="{Binding IsFromPlaylist}"
+                                                                        ToolTip.Tip="{Binding PlaylistTitle}">
+                                                                    <TextBlock Text="Playlist" FontSize="10" FontWeight="SemiBold" Foreground="#DCE3F7" />
+                                                                </Border>
+                                                            </StackPanel>
                                                             <TextBlock Classes="muted" Text="{Binding Channel}" />
                                                             <TextBlock Classes="muted" FontSize="12" Text="{Binding Url}" TextWrapping="Wrap" />
                                                         </StackPanel>

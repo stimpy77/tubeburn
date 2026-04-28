@@ -61,6 +61,9 @@ public sealed class MainWindowViewModel : ObservableObject
     private bool _forceWidescreen;
     private string _selectedFontFamily = "Open Sans SemiCondensed";
     private int _selectedFontSize = 24;
+    private bool _groupPlaylistsAsChannels = true;
+    private readonly Dictionary<string, (string PlaylistUrl, string PlaylistTitle, string PlaylistThumbnailPath)> _pendingPlaylistTags =
+        new(StringComparer.OrdinalIgnoreCase);
 
     public MainWindowViewModel()
     {
@@ -433,6 +436,27 @@ public sealed class MainWindowViewModel : ObservableObject
         set => SetProperty(ref _selectedFontFamily, value);
     }
 
+    public bool GroupPlaylistsAsChannels
+    {
+        get => _groupPlaylistsAsChannels;
+        set => SetProperty(ref _groupPlaylistsAsChannels, value);
+    }
+
+    /// <summary>
+    /// Staged playlist metadata keyed by video URL. Populated by
+    /// MainWindow.ExpandPlaylistUrlsInPendingAsync before the URLs are pushed
+    /// into PendingUrls, then consumed by AddPendingUrlsToQueue to stamp
+    /// QueuedVideoItems with their parent playlist.
+    /// </summary>
+    public void StagePlaylistTag(string videoUrl, string playlistUrl, string playlistTitle, string playlistThumbnailPath)
+    {
+        if (string.IsNullOrWhiteSpace(videoUrl))
+            return;
+        _pendingPlaylistTags[videoUrl] = (playlistUrl, playlistTitle, playlistThumbnailPath);
+    }
+
+    public void ClearPendingPlaylistTags() => _pendingPlaylistTags.Clear();
+
     public int SelectedFontSize
     {
         get => _selectedFontSize;
@@ -480,25 +504,34 @@ public sealed class MainWindowViewModel : ObservableObject
             var sourcePath = Path.Combine(OutputFolder, "downloads", $"{mediaBaseName}.mp4");
             var transcodedPath = Path.Combine(OutputFolder, "transcoded", $"{mediaBaseName}.mpg");
 
-            Queue.Add(
-                new QueuedVideoItem
-                {
-                    Url = url,
-                    Title = HumanizeSlug(GetDisplaySlug(uri, mediaBaseName)),
-                    Channel = string.Empty,
-                    Duration = "--:--",
-                    Status = "Queued",
-                    Detail = "Fetching metadata...",
-                    Progress = 0,
-                    SourcePath = sourcePath,
-                    TranscodedPath = transcodedPath,
-                    EstimatedSizeBytes = 0,
-                    IsEstimating = true,
-                });
+            var item = new QueuedVideoItem
+            {
+                Url = url,
+                Title = HumanizeSlug(GetDisplaySlug(uri, mediaBaseName)),
+                Channel = string.Empty,
+                Duration = "--:--",
+                Status = "Queued",
+                Detail = "Fetching metadata...",
+                Progress = 0,
+                SourcePath = sourcePath,
+                TranscodedPath = transcodedPath,
+                EstimatedSizeBytes = 0,
+                IsEstimating = true,
+            };
+
+            if (_pendingPlaylistTags.TryGetValue(url, out var tag))
+            {
+                item.PlaylistUrl = tag.PlaylistUrl;
+                item.PlaylistTitle = tag.PlaylistTitle;
+                item.PlaylistThumbnailPath = tag.PlaylistThumbnailPath;
+            }
+
+            Queue.Add(item);
 
             added++;
         }
 
+        _pendingPlaylistTags.Clear();
         BuildStatus = added > 0 ? $"Added {added} URL(s) to the queue." : "No new valid URLs were added.";
         AddRecentActivity(BuildStatus);
         PendingUrls = string.Empty;
@@ -572,10 +605,13 @@ public sealed class MainWindowViewModel : ObservableObject
             ? "Open Sans SemiCondensed"
             : project.Settings.FontFamily;
         SelectedFontSize = project.Settings.FontSize > 0 ? project.Settings.FontSize : 24;
+        GroupPlaylistsAsChannels = project.Settings.PlaylistHandling == PlaylistHandling.GroupAsChannel;
         var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var channel in project.Channels)
         {
+            var isPlaylistGroup = MediaPipelineService.IsPureYouTubePlaylistUrl(channel.ChannelUrl);
+
             foreach (var video in channel.Videos)
             {
                 var uri = Uri.TryCreate(video.Url, UriKind.Absolute, out var parsed)
@@ -588,28 +624,36 @@ public sealed class MainWindowViewModel : ObservableObject
                 var hasTranscoded = File.Exists(transcodedPath);
                 var hasDuration = video.Duration > TimeSpan.Zero;
 
-                Queue.Add(
-                    new QueuedVideoItem
-                    {
-                        Url = video.Url,
-                        Title = video.Title,
-                        Channel = IsHostnameLikeChannel(channel.Name) ? string.Empty : channel.Name,
-                        ChannelUrl = channel.ChannelUrl,
-                        Duration = video.Duration == TimeSpan.Zero ? "--:--" : video.Duration.ToString(@"hh\:mm\:ss"),
-                        Status = "Queued",
-                        Detail = hasTranscoded ? "Loaded from project file." : (hasDuration ? "Loaded from project file." : "Fetching metadata..."),
-                        Progress = 0,
-                        SourcePath = Path.Combine(OutputFolder, "downloads", $"{mediaBaseName}.mp4"),
-                        TranscodedPath = transcodedPath,
-                        ThumbnailPath = video.ThumbnailPath,
-                        AspectRatio = video.AspectRatio,
-                        ChannelBannerPath = channel.BannerImagePath,
-                        ChannelAvatarPath = channel.AvatarImagePath,
-                        EstimatedSizeBytes = hasTranscoded
-                            ? new FileInfo(transcodedPath).Length
-                            : (hasDuration ? video.EstimatedSizeBytes : 0),
-                        IsEstimating = !hasTranscoded && !hasDuration,
-                    });
+                var item = new QueuedVideoItem
+                {
+                    Url = video.Url,
+                    Title = video.Title,
+                    Channel = IsHostnameLikeChannel(channel.Name) ? string.Empty : channel.Name,
+                    ChannelUrl = isPlaylistGroup ? string.Empty : channel.ChannelUrl,
+                    Duration = video.Duration == TimeSpan.Zero ? "--:--" : video.Duration.ToString(@"hh\:mm\:ss"),
+                    Status = "Queued",
+                    Detail = hasTranscoded ? "Loaded from project file." : (hasDuration ? "Loaded from project file." : "Fetching metadata..."),
+                    Progress = 0,
+                    SourcePath = Path.Combine(OutputFolder, "downloads", $"{mediaBaseName}.mp4"),
+                    TranscodedPath = transcodedPath,
+                    ThumbnailPath = video.ThumbnailPath,
+                    AspectRatio = video.AspectRatio,
+                    ChannelBannerPath = isPlaylistGroup ? string.Empty : channel.BannerImagePath,
+                    ChannelAvatarPath = isPlaylistGroup ? string.Empty : channel.AvatarImagePath,
+                    EstimatedSizeBytes = hasTranscoded
+                        ? new FileInfo(transcodedPath).Length
+                        : (hasDuration ? video.EstimatedSizeBytes : 0),
+                    IsEstimating = !hasTranscoded && !hasDuration,
+                };
+
+                if (isPlaylistGroup)
+                {
+                    item.PlaylistUrl = channel.ChannelUrl;
+                    item.PlaylistTitle = channel.Name;
+                    item.PlaylistThumbnailPath = channel.AvatarImagePath;
+                }
+
+                Queue.Add(item);
             }
         }
 
@@ -664,13 +708,17 @@ public sealed class MainWindowViewModel : ObservableObject
             NormalizeVignette: NormalizeVignette,
             ForceWidescreen: ForceWidescreen,
             FontFamily: SelectedFontFamily,
-            FontSize: SelectedFontSize);
+            FontSize: SelectedFontSize,
+            PlaylistHandling: GroupPlaylistsAsChannels ? PlaylistHandling.GroupAsChannel : PlaylistHandling.Expand);
 
         var channels = Queue
             .GroupBy(
                 item =>
                 {
-                    // Group by ChannelUrl when available (stable across name changes).
+                    // Playlist-derived items group together under the playlist URL.
+                    if (!string.IsNullOrWhiteSpace(item.PlaylistUrl))
+                        return item.PlaylistUrl;
+                    // Otherwise group by ChannelUrl when available (stable across name changes).
                     if (!string.IsNullOrWhiteSpace(item.ChannelUrl))
                         return item.ChannelUrl;
                     var ch = item.Channel?.Trim();
@@ -681,27 +729,45 @@ public sealed class MainWindowViewModel : ObservableObject
             {
                 var items = group.ToList();
                 var videos = items.Select(item => ToVideoSource(item)).ToList();
-                var bannerPath = items.FirstOrDefault(i => !string.IsNullOrWhiteSpace(i.ChannelBannerPath))?.ChannelBannerPath;
-                var avatarPath = items.FirstOrDefault(i => !string.IsNullOrWhiteSpace(i.ChannelAvatarPath))?.ChannelAvatarPath;
+                var isPlaylistGroup = items.Any(i => !string.IsNullOrWhiteSpace(i.PlaylistUrl));
                 var firstThumb = videos.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v.ThumbnailPath))?.ThumbnailPath ?? string.Empty;
 
-                // Resolve the YouTube name and any user override separately.
-                var rawChannel = items.FirstOrDefault(i => !string.IsNullOrWhiteSpace(i.Channel))?.Channel?.Trim();
-                var youtubeName = rawChannel ?? "Imported Videos";
-                if (string.IsNullOrWhiteSpace(youtubeName) || IsHostnameLikeChannel(youtubeName))
-                    youtubeName = "Imported Videos";
+                string youtubeName;
+                string bannerPath;
+                string avatarPath;
+                string groupUrl;
 
-                // group.Key is the canonical channel identifier (ChannelUrl when available, name otherwise).
-                var channelUrl = items.FirstOrDefault(i => !string.IsNullOrWhiteSpace(i.ChannelUrl))?.ChannelUrl ?? group.Key;
+                if (isPlaylistGroup)
+                {
+                    var playlistTitle = items.FirstOrDefault(i => !string.IsNullOrWhiteSpace(i.PlaylistTitle))?.PlaylistTitle;
+                    var playlistThumb = items.FirstOrDefault(i => !string.IsNullOrWhiteSpace(i.PlaylistThumbnailPath))?.PlaylistThumbnailPath;
+                    youtubeName = string.IsNullOrWhiteSpace(playlistTitle) ? "Playlist" : playlistTitle!;
+                    bannerPath = !string.IsNullOrWhiteSpace(playlistThumb) ? playlistThumb! : firstThumb;
+                    avatarPath = !string.IsNullOrWhiteSpace(playlistThumb) ? playlistThumb! : firstThumb;
+                    groupUrl = group.Key;
+                }
+                else
+                {
+                    var bannerFromChannel = items.FirstOrDefault(i => !string.IsNullOrWhiteSpace(i.ChannelBannerPath))?.ChannelBannerPath;
+                    var avatarFromChannel = items.FirstOrDefault(i => !string.IsNullOrWhiteSpace(i.ChannelAvatarPath))?.ChannelAvatarPath;
+                    var rawChannel = items.FirstOrDefault(i => !string.IsNullOrWhiteSpace(i.Channel))?.Channel?.Trim();
+                    youtubeName = rawChannel ?? "Imported Videos";
+                    if (string.IsNullOrWhiteSpace(youtubeName) || IsHostnameLikeChannel(youtubeName))
+                        youtubeName = "Imported Videos";
+                    bannerPath = bannerFromChannel ?? firstThumb;
+                    avatarPath = avatarFromChannel ?? firstThumb;
+                    groupUrl = items.FirstOrDefault(i => !string.IsNullOrWhiteSpace(i.ChannelUrl))?.ChannelUrl ?? group.Key;
+                }
+
                 var overrideEntry = ChannelOverrides.FirstOrDefault(e => string.Equals(e.ChannelUrl, group.Key, StringComparison.OrdinalIgnoreCase));
                 var nameOverride = overrideEntry is { IsOverridden: true } ? overrideEntry.DisplayName : null;
 
                 return new ChannelProject(
                     youtubeName,
-                    bannerPath ?? firstThumb, // banner: channel banner, fallback to first video thumbnail
-                    avatarPath ?? firstThumb, // avatar: channel avatar, fallback to first video thumbnail
+                    bannerPath,
+                    avatarPath,
                     videos,
-                    channelUrl,
+                    groupUrl,
                     nameOverride);
             })
             .ToList();
@@ -803,7 +869,17 @@ public sealed class MainWindowViewModel : ObservableObject
         if (!string.IsNullOrWhiteSpace(channel))
         {
             item.Channel = channel;
-            UpsertChannelOverride(item.ChannelUrl, channel);
+            if (item.IsFromPlaylist)
+            {
+                // Playlist-grouped videos: register the playlist itself as the sole
+                // override entry so the user can rename the group, instead of spamming
+                // one row per native channel.
+                UpsertChannelOverride(item.PlaylistUrl, item.PlaylistTitle);
+            }
+            else
+            {
+                UpsertChannelOverride(item.ChannelUrl, channel);
+            }
         }
         if (durationSeconds is > 0)
         {
@@ -1880,6 +1956,9 @@ public sealed class QueuedVideoItem : ObservableObject
     private string _channelUrl = string.Empty;
     private string _channelBannerPath = string.Empty;
     private string _channelAvatarPath = string.Empty;
+    private string _playlistUrl = string.Empty;
+    private string _playlistTitle = string.Empty;
+    private string _playlistThumbnailPath = string.Empty;
     private bool _isEstimating;
 
     public string Url { get; init; } = string.Empty;
@@ -1961,6 +2040,34 @@ public sealed class QueuedVideoItem : ObservableObject
         get => _channelAvatarPath;
         set => SetProperty(ref _channelAvatarPath, value);
     }
+
+    public string PlaylistUrl
+    {
+        get => _playlistUrl;
+        set
+        {
+            if (SetProperty(ref _playlistUrl, value))
+                OnPropertyChanged(nameof(IsFromPlaylist));
+        }
+    }
+
+    public string PlaylistTitle
+    {
+        get => _playlistTitle;
+        set
+        {
+            if (SetProperty(ref _playlistTitle, value))
+                OnPropertyChanged(nameof(IsFromPlaylist));
+        }
+    }
+
+    public string PlaylistThumbnailPath
+    {
+        get => _playlistThumbnailPath;
+        set => SetProperty(ref _playlistThumbnailPath, value);
+    }
+
+    public bool IsFromPlaylist => !string.IsNullOrWhiteSpace(_playlistUrl);
 
     public DvdAspectRatio AspectRatio { get; set; } = DvdAspectRatio.Wide16x9;
 

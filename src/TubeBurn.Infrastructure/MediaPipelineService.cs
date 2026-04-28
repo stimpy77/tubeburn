@@ -455,6 +455,210 @@ public sealed class MediaPipelineService
         return Math.Clamp(value, 0, 100);
     }
 
+    /// <summary>
+    /// Returns true when <paramref name="url"/> is a YouTube URL carrying a usable
+    /// <c>list=</c> playlist id. Rejects auth-required system playlists (WL, LL).
+    /// </summary>
+    public static bool IsPureYouTubePlaylistUrl(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return false;
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri))
+            return false;
+
+        var host = uri.Host.ToLowerInvariant();
+        var isYouTube =
+            host == "youtube.com" ||
+            host == "www.youtube.com" ||
+            host == "m.youtube.com" ||
+            host == "music.youtube.com" ||
+            host == "youtu.be";
+        if (!isYouTube)
+            return false;
+
+        var listId = ExtractQueryParam(uri, "list");
+        if (string.IsNullOrWhiteSpace(listId))
+            return false;
+
+        if (listId.StartsWith("WL", StringComparison.Ordinal) ||
+            listId.StartsWith("LL", StringComparison.Ordinal))
+            return false;
+
+        return true;
+    }
+
+    /// <summary>
+    /// Invokes yt-dlp to enumerate a playlist and download its thumbnail. Returns
+    /// null when the URL is not a playlist, yt-dlp fails, or no entries are found.
+    /// </summary>
+    public async Task<PlaylistResolution?> ResolvePlaylistAsync(
+        string url,
+        string ytDlpPath,
+        string workingDirectory,
+        CancellationToken cancellationToken = default)
+    {
+        if (!IsPureYouTubePlaylistUrl(url))
+            return null;
+        if (string.IsNullOrWhiteSpace(ytDlpPath) || string.IsNullOrWhiteSpace(workingDirectory))
+            return null;
+
+        var args = new List<string>
+        {
+            "--flat-playlist",
+            "--dump-single-json",
+            "--no-warnings",
+            url,
+        };
+
+        ExternalToolRunResult result;
+        try
+        {
+            result = await _toolRunner.RunAsync(ytDlpPath, args, workingDirectory, cancellationToken);
+        }
+        catch
+        {
+            return null;
+        }
+
+        if (result.ExitCode != 0 || string.IsNullOrWhiteSpace(result.StandardOutput))
+            return null;
+
+        var parsed = ParsePlaylistResolution(url, result.StandardOutput);
+        if (parsed is null || parsed.VideoUrls.Count == 0)
+            return null;
+
+        var thumbnailPath = parsed.ThumbnailPath;
+        if (!string.IsNullOrWhiteSpace(thumbnailPath) &&
+            Uri.TryCreate(thumbnailPath, UriKind.Absolute, out _))
+        {
+            var slug = BuildPlaylistSlug(url);
+            var localThumb = Path.Combine(workingDirectory, "playlist-thumbnails", $"{slug}.jpg");
+            var downloaded = await ThumbnailDownloader.DownloadAsync(thumbnailPath, localThumb, cancellationToken);
+            thumbnailPath = downloaded ?? string.Empty;
+        }
+
+        return parsed with { ThumbnailPath = thumbnailPath ?? string.Empty };
+    }
+
+    /// <summary>
+    /// Parses yt-dlp <c>--flat-playlist --dump-single-json</c> output into a
+    /// <see cref="PlaylistResolution"/>. Caps entries at 200. Pure function — no I/O.
+    /// </summary>
+    public static PlaylistResolution? ParsePlaylistResolution(string playlistUrl, string json)
+    {
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (root.ValueKind != System.Text.Json.JsonValueKind.Object)
+                return null;
+
+            string title = string.Empty;
+            string? uploader = null;
+            string? thumbnailUrl = null;
+
+            if (root.TryGetProperty("title", out var titleProp) && titleProp.ValueKind == System.Text.Json.JsonValueKind.String)
+                title = titleProp.GetString() ?? string.Empty;
+            if (root.TryGetProperty("uploader", out var uploaderProp) && uploaderProp.ValueKind == System.Text.Json.JsonValueKind.String)
+                uploader = uploaderProp.GetString();
+            else if (root.TryGetProperty("channel", out var channelProp) && channelProp.ValueKind == System.Text.Json.JsonValueKind.String)
+                uploader = channelProp.GetString();
+
+            if (root.TryGetProperty("thumbnails", out var thumbsProp) && thumbsProp.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                var bestScore = -1;
+                foreach (var t in thumbsProp.EnumerateArray())
+                {
+                    if (!t.TryGetProperty("url", out var u) || u.ValueKind != System.Text.Json.JsonValueKind.String)
+                        continue;
+                    var w = 0;
+                    var h = 0;
+                    if (t.TryGetProperty("width", out var wp) && wp.TryGetInt32(out var wi)) w = wi;
+                    if (t.TryGetProperty("height", out var hp) && hp.TryGetInt32(out var hi)) h = hi;
+                    var score = w * h;
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        thumbnailUrl = u.GetString();
+                    }
+                }
+            }
+            if (string.IsNullOrWhiteSpace(thumbnailUrl) &&
+                root.TryGetProperty("thumbnail", out var singleThumbProp) &&
+                singleThumbProp.ValueKind == System.Text.Json.JsonValueKind.String)
+            {
+                thumbnailUrl = singleThumbProp.GetString();
+            }
+
+            var videoUrls = new List<string>();
+            if (root.TryGetProperty("entries", out var entriesProp) && entriesProp.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                foreach (var entry in entriesProp.EnumerateArray())
+                {
+                    string? entryUrl = null;
+                    if (entry.TryGetProperty("url", out var entryUrlProp) && entryUrlProp.ValueKind == System.Text.Json.JsonValueKind.String)
+                        entryUrl = entryUrlProp.GetString();
+                    if (string.IsNullOrWhiteSpace(entryUrl) &&
+                        entry.TryGetProperty("id", out var entryIdProp) &&
+                        entryIdProp.ValueKind == System.Text.Json.JsonValueKind.String)
+                    {
+                        var id = entryIdProp.GetString();
+                        if (!string.IsNullOrWhiteSpace(id))
+                            entryUrl = $"https://www.youtube.com/watch?v={id}";
+                    }
+                    if (!string.IsNullOrWhiteSpace(entryUrl))
+                        videoUrls.Add(entryUrl);
+                    if (videoUrls.Count >= 200)
+                        break;
+                }
+            }
+
+            if (videoUrls.Count == 0)
+                return null;
+
+            return new PlaylistResolution(
+                playlistUrl,
+                title,
+                uploader,
+                thumbnailUrl ?? string.Empty,
+                videoUrls);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string? ExtractQueryParam(Uri uri, string key)
+    {
+        var query = uri.Query.TrimStart('?');
+        foreach (var pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var eq = pair.IndexOf('=');
+            if (eq <= 0) continue;
+            if (string.Equals(pair[..eq], key, StringComparison.OrdinalIgnoreCase))
+                return Uri.UnescapeDataString(pair[(eq + 1)..]);
+        }
+        return null;
+    }
+
+    private static string BuildPlaylistSlug(string playlistUrl)
+    {
+        if (Uri.TryCreate(playlistUrl, UriKind.Absolute, out var uri))
+        {
+            var listId = ExtractQueryParam(uri, "list");
+            if (!string.IsNullOrWhiteSpace(listId))
+            {
+                var filtered = new string(listId.Where(c => char.IsLetterOrDigit(c) || c == '_' || c == '-').ToArray());
+                if (filtered.Length > 0)
+                    return filtered;
+            }
+        }
+        using var sha = System.Security.Cryptography.SHA1.Create();
+        var bytes = sha.ComputeHash(Encoding.UTF8.GetBytes(playlistUrl));
+        return Convert.ToHexString(bytes).ToLowerInvariant()[..8];
+    }
+
     public static YtDlpMetadata ParseYtDlpMetadata(string json)
     {
         try

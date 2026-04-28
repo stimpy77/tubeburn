@@ -33,6 +33,12 @@ public enum BurnBackendKind
     ImgBurn,
 }
 
+public enum PlaylistHandling
+{
+    Expand,
+    GroupAsChannel,
+}
+
 public sealed record ProjectSettings(
     VideoStandard Standard,
     DiscMediaKind MediaKind,
@@ -56,7 +62,8 @@ public sealed record ProjectSettings(
     bool NormalizeResolution = false,
     bool NormalizeVignette = true,
     bool ForceWidescreen = false,
-    BurnBackendKind PreferredBurnBackend = BurnBackendKind.Imapi2);
+    BurnBackendKind PreferredBurnBackend = BurnBackendKind.Imapi2,
+    PlaylistHandling PlaylistHandling = PlaylistHandling.GroupAsChannel);
 
 public sealed record VideoSource(
     string Url,
@@ -88,6 +95,13 @@ public sealed record TubeBurnProject(
     public ReadOnlyCollection<VideoSource> Videos =>
         Channels.SelectMany(static channel => channel.Videos).ToList().AsReadOnly();
 }
+
+public sealed record PlaylistResolution(
+    string PlaylistUrl,
+    string Title,
+    string? Uploader,
+    string ThumbnailPath,
+    IReadOnlyList<string> VideoUrls);
 
 public sealed record DvdBuildRequest(TubeBurnProject Project, string WorkingDirectory);
 

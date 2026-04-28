@@ -116,7 +116,9 @@ public partial class MainWindow : Window
             return;
 
         ViewModel.BuildStatus = $"Expanding {playlistUrls.Count} playlist(s)...";
-        var toolRunner = new ProcessExternalToolRunner();
+        ViewModel.ClearPendingPlaylistTags();
+        var groupAsChannel = ViewModel.GroupPlaylistsAsChannels;
+        var workingDir = string.IsNullOrWhiteSpace(ViewModel.OutputFolder) ? Path.GetTempPath() : ViewModel.OutputFolder;
         var expanded = new List<string>();
 
         foreach (var line in lines)
@@ -127,37 +129,26 @@ public partial class MainWindow : Window
                 continue;
             }
 
-            var args = new List<string> { "--flat-playlist", "--dump-json", line };
-            var result = await toolRunner.RunAsync(ytDlp, args, Path.GetTempPath(), CancellationToken.None);
+            var resolution = await _mediaPipelineService.ResolvePlaylistAsync(line, ytDlp, workingDir, CancellationToken.None);
 
-            if (result.ExitCode == 0 && !string.IsNullOrWhiteSpace(result.StandardOutput))
+            if (resolution is null || resolution.VideoUrls.Count == 0)
             {
-                var count = 0;
-                foreach (var jsonLine in result.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                {
-                    try
-                    {
-                        using var doc = JsonDocument.Parse(jsonLine);
-                        if (doc.RootElement.TryGetProperty("id", out var idProp) && idProp.GetString() is { } videoId)
-                        {
-                            expanded.Add($"https://www.youtube.com/watch?v={videoId}");
-                            count++;
-                        }
-                    }
-                    catch (JsonException)
-                    {
-                        // Skip malformed lines
-                    }
-                }
-
-                ViewModel.AddRecentActivity($"Playlist expanded to {count} video(s).");
-            }
-            else
-            {
-                // Expansion failed — keep original URL so user sees it wasn't silently dropped
                 expanded.Add(line);
                 ViewModel.AddRecentActivity($"Could not expand playlist: {line}");
+                continue;
             }
+
+            foreach (var videoUrl in resolution.VideoUrls)
+            {
+                expanded.Add(videoUrl);
+                if (groupAsChannel)
+                {
+                    ViewModel.StagePlaylistTag(videoUrl, resolution.PlaylistUrl, resolution.Title, resolution.ThumbnailPath);
+                }
+            }
+
+            var modeLabel = groupAsChannel ? "grouped as channel" : "expanded";
+            ViewModel.AddRecentActivity($"Playlist {modeLabel}: {resolution.Title} ({resolution.VideoUrls.Count} video(s)).");
         }
 
         ViewModel.PendingUrls = string.Join(Environment.NewLine, expanded);
