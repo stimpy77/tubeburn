@@ -78,6 +78,7 @@ public static class ExternalToolPathResolver
                 "ffmpeg" => ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"],
                 "dvdauthor" => ["/opt/homebrew/bin/dvdauthor", "/usr/local/bin/dvdauthor", "/usr/bin/dvdauthor"],
                 "mkisofs" => ["/opt/homebrew/bin/mkisofs", "/usr/local/bin/mkisofs", "/usr/bin/mkisofs"],
+                "drutil" => ["/usr/bin/drutil"],
                 "growisofs" => ["/opt/homebrew/bin/growisofs", "/usr/local/bin/growisofs", "/usr/bin/growisofs"],
                 "vlc" => ["/Applications/VLC.app/Contents/MacOS/VLC", "/opt/homebrew/bin/vlc", "/usr/local/bin/vlc", "/usr/bin/vlc"],
                 "ImgBurn" => [],

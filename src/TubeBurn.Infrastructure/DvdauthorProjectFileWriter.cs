@@ -42,7 +42,7 @@ public sealed class DvdauthorProjectFileWriter
             new XDeclaration("1.0", "utf-8", null),
             new XElement(
                 "dvdauthor",
-                new XAttribute("dest", outputDirectory),
+                new XAttribute("dest", workingDirectory),
                 new XElement("titleset", titles)));
 
         document.Save(xmlPath);

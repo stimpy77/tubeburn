@@ -14,7 +14,9 @@ public sealed class ToolDiscoveryService
             DiscoverTool("ffmpeg", settings.FfmpegToolPath),
             DiscoverTool("dvdauthor", settings.ExternalAuthoringToolPath),
             DiscoverTool("mkisofs", settings.IsoBuilderToolPath),
-            DiscoverTool("growisofs", settings.GrowisofsToolPath),
+            OperatingSystem.IsMacOS()
+                ? DiscoverTool("drutil", null)
+                : DiscoverTool("growisofs", settings.GrowisofsToolPath),
             DiscoverTool("ImgBurn", settings.ImgBurnToolPath),
             DiscoverTool("vlc", settings.VlcToolPath),
         ];

@@ -20,7 +20,6 @@ public sealed class ExternalAuthoringBridge : IDvdAuthoringBackend
         ArgumentNullException.ThrowIfNull(request);
 
         var settings = request.Project.Settings;
-        var outputDirectory = Path.Combine(request.WorkingDirectory, "VIDEO_TS");
         var projectXmlPath = Path.Combine(request.WorkingDirectory, "project.xml");
 
         var authoringResolution = ExternalToolPathResolver.Resolve("dvdauthor", settings.ExternalAuthoringToolPath);
@@ -54,7 +53,7 @@ public sealed class ExternalAuthoringBridge : IDvdAuthoringBackend
             commands.Add(
                 new DvdToolCommand(
                     authoringToolPath,
-                    ["-T", "-o", outputDirectory],
+                    ["-T", "-o", request.WorkingDirectory],
                     request.WorkingDirectory,
                     "Build DVD table of contents"));
         }
@@ -64,7 +63,12 @@ public sealed class ExternalAuthoringBridge : IDvdAuthoringBackend
             commands.Add(
                 new DvdToolCommand(
                     isoBuilderPath,
-                    ["-dvd-video", "-o", Path.Combine(request.WorkingDirectory, "tubeburn.iso"), outputDirectory],
+                    [
+                        "-udf", "-iso-level", "3", "-R", "-graft-points", "-o",
+                        Path.Combine(request.WorkingDirectory, "tubeburn.iso"),
+                        $"VIDEO_TS={Path.Combine(request.WorkingDirectory, "VIDEO_TS")}",
+                        $"AUDIO_TS={Path.Combine(request.WorkingDirectory, "AUDIO_TS")}",
+                    ],
                     request.WorkingDirectory,
                     "Build DVD image"));
         }

@@ -94,4 +94,47 @@ public sealed class PlaylistResolverTests
         Assert.NotNull(result);
         Assert.Equal(200, result!.VideoUrls.Count);
     }
+
+    [Fact]
+    public async Task Resolves_playlist_when_output_folder_does_not_exist_yet()
+    {
+        var outputFolder = Path.Combine(Path.GetTempPath(), $"tubeburn-playlist-{Guid.NewGuid():N}");
+        try
+        {
+            var runner = new CapturingToolRunner("""
+                { "title": "New Project Playlist", "entries": [{ "id": "video1" }] }
+                """);
+            var service = new MediaPipelineService(runner);
+
+            var result = await service.ResolvePlaylistAsync(
+                "https://www.youtube.com/playlist?list=PL123",
+                "/opt/homebrew/bin/yt-dlp",
+                outputFolder);
+
+            Assert.True(Directory.Exists(outputFolder));
+            Assert.NotNull(result);
+            Assert.Equal("https://www.youtube.com/watch?v=video1", Assert.Single(result!.VideoUrls));
+            Assert.Equal(outputFolder, runner.WorkingDirectory);
+        }
+        finally
+        {
+            if (Directory.Exists(outputFolder))
+                Directory.Delete(outputFolder, recursive: true);
+        }
+    }
+
+    private sealed class CapturingToolRunner(string output) : IExternalToolRunner
+    {
+        public string? WorkingDirectory { get; private set; }
+
+        public Task<ExternalToolRunResult> RunAsync(
+            string executablePath,
+            IReadOnlyList<string> arguments,
+            string workingDirectory,
+            CancellationToken cancellationToken)
+        {
+            WorkingDirectory = workingDirectory;
+            return Task.FromResult(new ExternalToolRunResult(0, output, string.Empty));
+        }
+    }
 }

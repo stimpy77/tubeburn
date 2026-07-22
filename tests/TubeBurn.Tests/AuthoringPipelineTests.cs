@@ -116,6 +116,7 @@ public sealed class AuthoringPipelineTests
 
             Assert.Equal(project.Videos.Count, vobs.Count);
             Assert.All(vobs, vob => Assert.False(string.IsNullOrWhiteSpace(vob.Attribute("file")?.Value)));
+            Assert.Equal(workingDirectory, document.Root?.Attribute("dest")?.Value);
         }
         finally
         {
@@ -148,12 +149,24 @@ public sealed class AuthoringPipelineTests
 
         try
         {
-            var plan = bridge.CreatePlan(new DvdBuildRequest(project, Path.Combine(Path.GetTempPath(), $"tubeburn-{Guid.NewGuid():N}")));
+            var workingDirectory = Path.Combine(Path.GetTempPath(), $"tubeburn-{Guid.NewGuid():N}");
+            var plan = bridge.CreatePlan(new DvdBuildRequest(project, workingDirectory));
 
             Assert.Equal(3, plan.Commands.Count);
             Assert.Contains(plan.Commands, command => command.Description.Contains("VIDEO_TS", StringComparison.OrdinalIgnoreCase));
             Assert.Contains(plan.Commands, command => command.Description.Contains("table of contents", StringComparison.OrdinalIgnoreCase));
             Assert.Contains(plan.Commands, command => command.Description.Contains("DVD image", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(plan.Commands, command =>
+                command.Description.Contains("table of contents", StringComparison.OrdinalIgnoreCase) &&
+                command.Arguments.SequenceEqual(["-T", "-o", workingDirectory]));
+            Assert.Contains(plan.Commands, command =>
+                command.Description.Contains("DVD image", StringComparison.OrdinalIgnoreCase) &&
+                command.Arguments.SequenceEqual([
+                    "-udf", "-iso-level", "3", "-R", "-graft-points", "-o",
+                    Path.Combine(workingDirectory, "tubeburn.iso"),
+                    $"VIDEO_TS={Path.Combine(workingDirectory, "VIDEO_TS")}",
+                    $"AUDIO_TS={Path.Combine(workingDirectory, "AUDIO_TS")}",
+                ]));
         }
         finally
         {

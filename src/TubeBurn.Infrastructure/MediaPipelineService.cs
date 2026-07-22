@@ -502,6 +502,11 @@ public sealed class MediaPipelineService
         if (string.IsNullOrWhiteSpace(ytDlpPath) || string.IsNullOrWhiteSpace(workingDirectory))
             return null;
 
+        // A newly created project commonly points at an output folder that does
+        // not exist yet. ProcessStartInfo requires its working directory to
+        // exist, so create it before launching yt-dlp for playlist metadata.
+        Directory.CreateDirectory(workingDirectory);
+
         var args = new List<string>
         {
             "--flat-playlist",

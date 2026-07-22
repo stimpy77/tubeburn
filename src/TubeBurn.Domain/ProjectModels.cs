@@ -31,6 +31,7 @@ public enum BurnBackendKind
     Imapi2,
     Spti,
     ImgBurn,
+    Drutil,
 }
 
 public enum PlaylistHandling

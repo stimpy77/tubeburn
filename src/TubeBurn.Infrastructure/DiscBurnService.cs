@@ -148,6 +148,41 @@ public sealed class DiscBurnService
                 imgBurnCommandPreview);
         }
 
+        if (OperatingSystem.IsMacOS())
+        {
+            if (!File.Exists(isoPath))
+            {
+                return new DiscBurnResult(
+                    DiscBurnOutcome.Failed,
+                    "macOS burns from an ISO image, but no ISO exists. Complete ISO authoring before starting the burn.",
+                    "drutil burn -speed <Nx> -verify -eject <iso>");
+            }
+
+            var drutilResolution = ExternalToolPathResolver.Resolve("drutil", null);
+            var drutil = drutilResolution.ResolvedPath;
+            if (drutil is null)
+            {
+                return new DiscBurnResult(
+                    DiscBurnOutcome.Failed,
+                    drutilResolution.Message,
+                    "drutil burn -speed <Nx> -verify -eject <iso>");
+            }
+
+            var macArgs = new List<string> { "burn", "-speed", requestedSpeed.ToString(), "-verify", "-eject", isoPath };
+
+            var macPreview = $"drutil {string.Join(' ', macArgs)}";
+            var macRun = await _toolRunner.RunAsync(drutil, macArgs, workingDirectory, cancellationToken);
+            if (macRun.ExitCode == 0)
+            {
+                return new DiscBurnResult(DiscBurnOutcome.Succeeded, $"Disc burn completed through drutil at {requestedSpeed}x.", macPreview);
+            }
+
+            return new DiscBurnResult(
+                DiscBurnOutcome.Failed,
+                $"drutil {requestedSpeed}x failed (exit {macRun.ExitCode}).",
+                macPreview);
+        }
+
         var growisofsResolution = ExternalToolPathResolver.Resolve("growisofs", settings.GrowisofsToolPath);
         var growisofs = growisofsResolution.ResolvedPath;
         if (growisofs is null)

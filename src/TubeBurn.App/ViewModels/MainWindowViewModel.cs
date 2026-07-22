@@ -78,12 +78,17 @@ public sealed class MainWindowViewModel : ObservableObject
             new() { Label = "Native", Value = "NativePort", IsEnabled = true },
             new() { Label = "External (dvdauthor)", Value = "ExternalBridge", IsEnabled = false },
         };
-        BurnBackends = new ObservableCollection<BackendOption>
-        {
-            new() { Label = "Native (IMAPI2)", Value = "Imapi2", IsEnabled = true },
-            new() { Label = "Native (SPTI)", Value = "Spti", IsEnabled = false },
-            new() { Label = "External (ImgBurn)", Value = "ImgBurn", IsEnabled = false },
-        };
+        BurnBackends = OperatingSystem.IsMacOS()
+            ? new ObservableCollection<BackendOption>
+            {
+                new() { Label = "Native (drutil)", Value = "Drutil", IsEnabled = false },
+            }
+            : new ObservableCollection<BackendOption>
+            {
+                new() { Label = "Native (IMAPI2)", Value = "Imapi2", IsEnabled = true },
+                new() { Label = "Native (SPTI)", Value = "Spti", IsEnabled = false },
+                new() { Label = "External (ImgBurn)", Value = "ImgBurn", IsEnabled = false },
+            };
         _selectedAuthorBackend = AuthorBackends[0];
         _selectedBurnBackend = BurnBackends[0];
         VideoBitrates = new ReadOnlyCollection<string>(new List<string> { "Max (~6 Mbps)", "~5 Mbps", "~4 Mbps", "~3 Mbps", "~2 Mbps" });
@@ -795,6 +800,8 @@ public sealed class MainWindowViewModel : ObservableObject
             string.Equals(t.ToolName, "dvdauthor", StringComparison.OrdinalIgnoreCase) && t.IsAvailable);
         var imgBurnAvailable = toolList.Any(t =>
             string.Equals(t.ToolName, "ImgBurn", StringComparison.OrdinalIgnoreCase) && t.IsAvailable);
+        var drutilAvailable = toolList.Any(t =>
+            string.Equals(t.ToolName, "drutil", StringComparison.OrdinalIgnoreCase) && t.IsAvailable);
 
         foreach (var opt in AuthorBackends)
         {
@@ -813,6 +820,7 @@ public sealed class MainWindowViewModel : ObservableObject
                 "Imapi2" => true,
                 "Spti" => false,
                 "ImgBurn" => imgBurnAvailable,
+                "Drutil" => drutilAvailable,
                 _ => false,
             };
         }

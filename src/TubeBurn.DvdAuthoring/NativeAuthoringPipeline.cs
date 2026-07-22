@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
@@ -432,7 +433,80 @@ public sealed class NativeAuthoringPipeline : IDvdAuthoringBackend
             }
         }
 
-        return "ISO creation is only supported on Windows (IMAPI2FS).";
+        if (OperatingSystem.IsMacOS())
+            return await BuildIsoWithMkisofsAsync(dvdRootDirectory, isoPath, cancellationToken);
+
+        return "ISO creation requires IMAPI2FS on Windows or mkisofs on macOS.";
+    }
+
+    private static async Task<string?> BuildIsoWithMkisofsAsync(
+        string dvdRootDirectory,
+        string isoPath,
+        CancellationToken cancellationToken)
+    {
+        var mkisofsPath = new[]
+        {
+            "/opt/homebrew/bin/mkisofs",
+            "/usr/local/bin/mkisofs",
+            "mkisofs",
+        }.FirstOrDefault(File.Exists) ?? "mkisofs";
+        var temporaryIsoPath = Path.Combine(Path.GetTempPath(), $"tubeburn-{Guid.NewGuid():N}.iso");
+
+        try
+        {
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = mkisofsPath,
+                WorkingDirectory = dvdRootDirectory,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+            var videoTsPath = Path.Combine(dvdRootDirectory, "VIDEO_TS");
+            var audioTsPath = Path.Combine(dvdRootDirectory, "AUDIO_TS");
+            if (!Directory.Exists(videoTsPath) || !Directory.Exists(audioTsPath))
+                return "VIDEO_TS and AUDIO_TS are required before ISO creation.";
+
+            // cdrtools' -dvd-video validation can loop on some valid native
+            // layouts. Graft only the two DVD directories into a UDF ISO.
+            startInfo.ArgumentList.Add("-udf");
+            startInfo.ArgumentList.Add("-iso-level");
+            startInfo.ArgumentList.Add("3");
+            startInfo.ArgumentList.Add("-R");
+            startInfo.ArgumentList.Add("-graft-points");
+            startInfo.ArgumentList.Add("-o");
+            startInfo.ArgumentList.Add(temporaryIsoPath);
+            startInfo.ArgumentList.Add($"VIDEO_TS={videoTsPath}");
+            startInfo.ArgumentList.Add($"AUDIO_TS={audioTsPath}");
+
+            using var process = Process.Start(startInfo)
+                ?? throw new InvalidOperationException($"Failed to start '{mkisofsPath}'.");
+            var standardOutput = process.StandardOutput.ReadToEndAsync(cancellationToken);
+            var standardError = process.StandardError.ReadToEndAsync(cancellationToken);
+            await process.WaitForExitAsync(cancellationToken);
+            _ = await standardOutput;
+            var error = await standardError;
+
+            if (process.ExitCode != 0 || !File.Exists(temporaryIsoPath))
+                return $"mkisofs failed with exit code {process.ExitCode}: {error.Trim()}";
+
+            File.Move(temporaryIsoPath, isoPath, overwrite: true);
+            return null;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return $"mkisofs ISO creation failed: {ex.GetType().Name}: {ex.Message}";
+        }
+        finally
+        {
+            if (File.Exists(temporaryIsoPath))
+                File.Delete(temporaryIsoPath);
+        }
     }
 
     private static bool TryBuildIsoWithImapi(string workingDirectory, string isoPath, CancellationToken cancellationToken)
