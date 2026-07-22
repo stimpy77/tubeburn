@@ -40,7 +40,7 @@ Optional:
 
 #### Windows
 
-TubeBurn's Native author backend creates the DVD structure and ISO with Windows IMAPI2FS, and the **Native (IMAPI2)** burn backend writes it using Windows' built-in disc imaging APIs. No additional authoring or burning utility is required beyond ffmpeg and yt-dlp. ImgBurn is an optional fallback, enabled with `TB_ENABLE_IMGBURN_FALLBACK=1`.
+Install `ffmpeg` and `yt-dlp`, make them available on `PATH`, or configure their paths in TubeBurn's Tool Paths panel. TubeBurn's Native author backend creates the DVD structure and ISO with Windows IMAPI2FS, and the **Native (IMAPI2)** burn backend writes it using Windows' built-in disc imaging APIs. No additional authoring or burning utility is required. ImgBurn is an optional fallback, enabled with `TB_ENABLE_IMGBURN_FALLBACK=1`.
 
 The External author backend is also available when `dvdauthor` and `mkisofs` are installed and configured in the Tool Paths panel.
 
