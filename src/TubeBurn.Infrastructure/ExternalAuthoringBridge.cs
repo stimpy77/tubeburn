@@ -103,6 +103,11 @@ public sealed class ExternalAuthoringBridge : IDvdAuthoringBackend
                 UseShellExecute = false,
             };
 
+            // dvdauthor builds without a default video format cannot write the VMGM
+            // (disc-level menu) unless one is supplied; project.xml only covers the titleset.
+            startInfo.Environment["VIDEO_FORMAT"] =
+                request.Project.Settings.Standard == VideoStandard.Ntsc ? "NTSC" : "PAL";
+
             foreach (var argument in command.Arguments)
             {
                 startInfo.ArgumentList.Add(argument);
