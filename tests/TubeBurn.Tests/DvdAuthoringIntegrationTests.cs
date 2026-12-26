@@ -625,10 +625,12 @@ public sealed class DvdAuthoringIntegrationTests : IDisposable
                 var substreamOffset = i + 9 + headerDataLen;
                 if (substreamOffset < menuVobData.Length && menuVobData[substreamOffset] == 0x20)
                 {
-                    var spuStart = substreamOffset + 1;
+                    // The subpicture spans several packs; join its pieces.
+                    var spuData = ReadSubpicture(menuVobData);
+                    const int spuStart = 0;
                     // SPU header: 2 bytes packet size, 2 bytes control sequence offset
-                    var spuSize = (menuVobData[spuStart] << 8) | menuVobData[spuStart + 1];
-                    var ctrlOffset = (menuVobData[spuStart + 2] << 8) | menuVobData[spuStart + 3];
+                    var spuSize = (spuData[spuStart] << 8) | spuData[spuStart + 1];
+                    var ctrlOffset = (spuData[spuStart + 2] << 8) | spuData[spuStart + 3];
 
                     // Parse control sequence commands
                     var ctrlStart = spuStart + ctrlOffset;
@@ -637,7 +639,7 @@ public sealed class DvdAuthoringIntegrationTests : IDisposable
                     var dAreaFound = false;
                     while (cmdPos < spuStart + spuSize)
                     {
-                        var cmd = menuVobData[cmdPos];
+                        var cmd = spuData[cmdPos];
                         if (cmd == 0xFF) break; // END
                         switch (cmd)
                         {
@@ -652,10 +654,10 @@ public sealed class DvdAuthoringIntegrationTests : IDisposable
                                 break;
                             case 0x05: // SET_DAREA
                             {
-                                var xS = (menuVobData[cmdPos + 1] << 4) | (menuVobData[cmdPos + 2] >> 4);
-                                var xE = ((menuVobData[cmdPos + 2] & 0x0F) << 8) | menuVobData[cmdPos + 3];
-                                var yS = (menuVobData[cmdPos + 4] << 4) | (menuVobData[cmdPos + 5] >> 4);
-                                var yE = ((menuVobData[cmdPos + 5] & 0x0F) << 8) | menuVobData[cmdPos + 6];
+                                var xS = (spuData[cmdPos + 1] << 4) | (spuData[cmdPos + 2] >> 4);
+                                var xE = ((spuData[cmdPos + 2] & 0x0F) << 8) | spuData[cmdPos + 3];
+                                var yS = (spuData[cmdPos + 4] << 4) | (spuData[cmdPos + 5] >> 4);
+                                var yE = ((spuData[cmdPos + 5] & 0x0F) << 8) | spuData[cmdPos + 6];
                                 Assert.Equal(0, xS); Assert.Equal(719, xE);
                                 Assert.Equal(0, yS); Assert.Equal(479, yE);
                                 dAreaFound = true;
@@ -675,6 +677,23 @@ public sealed class DvdAuthoringIntegrationTests : IDisposable
                 }
             }
         }
+    }
+
+    private static byte[] ReadSubpicture(byte[] vob)
+    {
+        var joined = new List<byte>();
+        for (var start = 0; start + 2048 <= vob.Length; start += 2048)
+        {
+            var pack = vob.AsSpan(start, 2048);
+            Assert.True(MpegPack.IsPack(pack), $"sector {start / 2048} of the menu VOB is not a pack");
+            var position = MpegPack.FirstPes(pack);
+            while (MpegPack.TryReadPes(pack, ref position, out var pes))
+            {
+                if (pes.StreamId == MpegPack.PrivateStream1 && pack[pes.PayloadStart] == 0x20)
+                    joined.AddRange(pack[(pes.PayloadStart + 1)..pes.PayloadEnd]);
+            }
+        }
+        return [.. joined];
     }
 
     [Fact]
@@ -709,8 +728,9 @@ public sealed class DvdAuthoringIntegrationTests : IDisposable
         var pgcOffset = BinaryPrimitives.ReadUInt32BigEndian(vtsIfo.AsSpan(luBase + 12));
         var pgcAbs = luBase + (int)pgcOffset;
 
-        // PGC still_time at offset 0xA2 = 0xFF (infinite still at PGC level)
-        Assert.Equal(0xFF, vtsIfo[pgcAbs + 0xA2]);
+        // PGC still_time at offset 0xA3 = 0xFF (infinite still at PGC level); 0xA2 is the playback mode
+        Assert.Equal(0, vtsIfo[pgcAbs + 0xA2]);
+        Assert.Equal(0xFF, vtsIfo[pgcAbs + 0xA3]);
 
         // Cell still_time: cell_playback structure, byte 2 must be 0xFF
         // Without this, VLC skips the PGC-level still (DVDNAV_WAIT) immediately,
@@ -1012,11 +1032,10 @@ public sealed class DvdAuthoringIntegrationTests : IDisposable
         var vmgmPgciUtSec = BinaryPrimitives.ReadUInt32BigEndian(vmgIfo.AsSpan(0xC8));
         Assert.True(vmgmPgciUtSec > 0, $"VMGM_PGCI_UT sector should be > 0 (got {vmgmPgciUtSec})");
 
-        // ── VMGM_PGCI_UT menu_existence byte must declare root menu (bit 6 = 0x40) ──
+        // ── VMGM_PGCI_UT menu_existence byte must declare title menu (bit 7 = 0x80) ──
         var pgciUtBase = (int)vmgmPgciUtSec * 2048;
         var menuExistence = vmgIfo[pgciUtBase + 11]; // LU descriptor byte[3]
-        Assert.True((menuExistence & 0x40) == 0x40,
-            $"VMGM PGCI_UT menu_existence must have bit 6 set (root menu), got 0x{menuExistence:X2}");
+        Assert.Equal(0x80, menuExistence);
 
         // ── VTS count = 2 ──
         var vtsCount = BinaryPrimitives.ReadUInt16BigEndian(vmgIfo.AsSpan(0x3E));

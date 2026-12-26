@@ -10,7 +10,11 @@ public sealed record VobMuxResult(
     long FileSizeBytes,
     int VobuCount,
     IReadOnlyList<int> VobuSectorOffsets,
-    long DurationPts);
+    long DurationPts)
+{
+    /// <summary>Presentation time of each VOBU relative to the first (90 kHz), for the seek time map.</summary>
+    public IReadOnlyList<long> VobuStartPts { get; init; } = [];
+}
 
 /// <summary>
 /// Muxes transcoded MPEG-PS files into DVD-Video VOBs by injecting NAV packs
@@ -26,7 +30,9 @@ public static class DvdVobMuxer
     private const byte MPID_PACK = 0xBA;
     private const byte MPID_SYSTEM = 0xBB;
     private const byte MPID_PRIVATE2 = 0xBF;
-    private const byte MPID_VIDEO_FIRST = 0xE0;
+
+    // Pack header + system header at the front of a NAV pack.
+    private const int NavHeaderSize = 0x26;
 
     // Forward/backward skip timeline in half-seconds (dvdauthor convention).
     private static readonly int[] Timeline =
@@ -56,14 +62,13 @@ public static class DvdVobMuxer
         ArgumentException.ThrowIfNullOrWhiteSpace(outputVobPath);
 
         // Pass 1: Scan for VOBU boundaries by detecting source NAV packs.
-        var vobus = await ScanVobusAsync(sourceMpegPath, standard, cancellationToken);
+        var (vobus, audio) = await ScanVobusAsync(sourceMpegPath, standard, cancellationToken);
         if (vobus.Count == 0)
         {
             // Fallback: treat entire file as one VOBU (non-DVD source).
             var fileLength = new FileInfo(sourceMpegPath).Length;
             var scr = await ReadScrFromFileAsync(sourceMpegPath, 4, cancellationToken);
-            var frameDur = standard == VideoStandard.Ntsc ? 3003L : 3600L;
-            vobus.Add(new VobuScan(0, fileLength, scr, scr + frameDur, true));
+            vobus.Add(new VobuScan(0, fileLength, scr, scr, scr + DvdTime.TicksPerFrame(standard), true));
         }
 
         // Calculate output sector layout.  Offsets are global (startSector-based)
@@ -79,9 +84,6 @@ public static class DvdVobMuxer
         }
 
         // Pass 2: Stream-write the output VOB.
-        var fps = standard == VideoStandard.Ntsc ? 30 : 25;
-        var fpsCode = standard == VideoStandard.Ntsc ? (byte)3 : (byte)1;
-        long cellElapsedPts = 0;
         long totalBytesWritten = 0;
 
         await using var sourceStream = new FileStream(sourceMpegPath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
@@ -99,26 +101,26 @@ public static class DvdVobMuxer
 
             // Build and write NAV pack.
             Array.Clear(navBuf);
-            BuildNavPack(navBuf, vobu, vobus, i, vobuSectorOffsets,
-                         vobId, cellId, cellElapsedPts, fps, fpsCode);
+            if (vobu.HasSourceNav)
+            {
+                // Keep the source's own pack and system headers (dvdauthor: FixVobus).
+                sourceStream.Position = vobu.StartOffset - SectorSize;
+                await sourceStream.ReadExactlyAsync(navBuf.AsMemory(0, NavHeaderSize), cancellationToken);
+            }
+            BuildNavPack(navBuf, vobu, vobus, i, vobuSectorOffsets, audio, vobId, cellId, standard);
             await outputStream.WriteAsync(navBuf, cancellationToken);
             totalBytesWritten += SectorSize;
 
             // Copy source data for this VOBU from source stream.
-            // Neutralize any existing private_stream_2 (0xBF) packs in the source
-            // by rewriting their stream ID to padding_stream (0xBE).  The source
-            // MPEG-PS from ffmpeg -target dvd contains private_stream_2 packets
-            // that look like NAV packs; if copied verbatim, DVD players see them
-            // as stale NAV packs with wrong LBN/sector pointers and break seeking.
-            // We read in sector-aligned chunks (2048 bytes) so that start codes
-            // never straddle a read boundary.
+            // Read whole sectors so each one can be checked for stray source NAV packets.
             sourceStream.Position = vobu.StartOffset;
             var remaining = dataBytes;
             const int sectorAlignedChunk = SectorSize * 40; // 80KB, sector-aligned
             while (remaining > 0)
             {
                 var toRead = (int)Math.Min(remaining, sectorAlignedChunk);
-                var bytesRead = await sourceStream.ReadAsync(copyBuf.AsMemory(0, toRead), cancellationToken);
+                var bytesRead = await sourceStream.ReadAtLeastAsync(
+                    copyBuf.AsMemory(0, toRead), toRead, throwOnEndOfStream: false, cancellationToken);
                 if (bytesRead == 0) break;
                 NeutralizePrivateStream2(copyBuf.AsSpan(0, bytesRead));
                 await outputStream.WriteAsync(copyBuf.AsMemory(0, bytesRead), cancellationToken);
@@ -135,8 +137,6 @@ public static class DvdVobMuxer
                 await outputStream.WriteAsync(copyBuf.AsMemory(0, (int)paddingBytes), cancellationToken);
                 totalBytesWritten += paddingBytes;
             }
-
-            cellElapsedPts += vobu.EndPts - vobu.StartPts;
         }
 
         // Total duration from actual PTS range.
@@ -146,7 +146,10 @@ public static class DvdVobMuxer
             totalBytesWritten,
             vobus.Count,
             vobuSectorOffsets,
-            durationPts);
+            durationPts)
+        {
+            VobuStartPts = vobus.Select(v => v.StartPts - vobus[0].StartPts).ToList(),
+        };
     }
 
     /// <summary>
@@ -157,10 +160,13 @@ public static class DvdVobMuxer
     /// boundaries.  The source NAV pack sector is excluded from each VOBU's data
     /// range and replaced by our own NAV pack in the output pass.
     /// </summary>
-    private static async Task<List<VobuScan>> ScanVobusAsync(
+    private static async Task<(List<VobuScan> Vobus, List<AudioPack> Audio)> ScanVobusAsync(
         string path, VideoStandard standard, CancellationToken cancellationToken)
     {
         var vobus = new List<VobuScan>();
+        var audio = new List<AudioPack>();
+        PictureTracker? pictures = null;
+        long lastAudioEnd = 0;
 
         await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
         var fileLength = stream.Length;
@@ -168,65 +174,93 @@ public static class DvdVobMuxer
         // Read in 1 MB chunks, process in 2048-byte sectors.
         // ffmpeg -target dvd produces sector-aligned 2048-byte packs.
         const int chunkSectors = 512; // 512 × 2048 = 1 MB
-        const int chunkSize = chunkSectors * SectorSize;
-        var buf = new byte[chunkSize];
+        var buf = new byte[chunkSectors * SectorSize];
         long fileOffset = 0;
-        long lastScr = 0;
 
         while (fileOffset < fileLength)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            stream.Position = fileOffset;
-            var bytesRead = await stream.ReadAsync(buf, cancellationToken);
-            if (bytesRead < SectorSize) break;
-
+            var bytesRead = await stream.ReadAtLeastAsync(buf, buf.Length, throwOnEndOfStream: false, cancellationToken);
             var sectorsInChunk = bytesRead / SectorSize;
+            if (sectorsInChunk == 0) break;
+
             for (var s = 0; s < sectorsInChunk; s++)
             {
                 var off = s * SectorSize;
-
-                // Track last SCR seen (for final VOBU EndPts).
-                if (buf[off] == 0x00 && buf[off + 1] == 0x00 &&
-                    buf[off + 2] == 0x01 && buf[off + 3] == MPID_PACK &&
-                    off + 9 <= bytesRead)
-                {
-                    lastScr = ReadScr(buf, off + 4);
-                }
+                var absolute = fileOffset + off;
 
                 if (IsNavPack(buf, off))
                 {
-                    var scr = ReadScr(buf, off + 4);
-                    var navAbsOffset = fileOffset + off;
+                    CloseVobu(absolute);
+                    pictures = new PictureTracker();
+                    var scr = MpegPack.ReadScr(buf.AsSpan(off + 4, 5));
 
-                    // Close previous VOBU's byte range.
-                    if (vobus.Count > 0)
-                        vobus[^1] = vobus[^1] with { EndOffset = navAbsOffset };
-
-                    // New VOBU: source data starts after the NAV pack sector.
-                    vobus.Add(new VobuScan(
-                        StartOffset: navAbsOffset + SectorSize,
-                        EndOffset: fileLength,
-                        StartPts: scr,
-                        EndPts: scr,
-                        HasVideo: true));
+                    // Source data starts after the NAV pack sector.
+                    vobus.Add(new VobuScan(absolute + SectorSize, fileLength, scr, scr, scr, false) { HasSourceNav = true });
+                }
+                else if (pictures is not null)
+                {
+                    // Sector within the output VOBU; 0 is the NAV pack.
+                    var sector = (int)((absolute - vobus[^1].StartOffset) / SectorSize) + 1;
+                    ScanPack(buf.AsSpan(off, SectorSize), sector);
                 }
             }
 
             fileOffset += (long)sectorsInChunk * SectorSize;
         }
 
-        // Set EndPts from next VOBU's StartPts.
-        for (var i = 0; i < vobus.Count - 1; i++)
-            vobus[i] = vobus[i] with { EndPts = vobus[i + 1].StartPts };
+        CloseVobu(fileLength);
 
-        // Last VOBU: use last SCR seen + one frame duration.
-        if (vobus.Count > 0)
+        // A VOBU is presented until the next one starts. The last lasts as long as its pictures.
+        for (var i = 0; i < vobus.Count - 1; i++)
         {
-            var frameDuration = standard == VideoStandard.Ntsc ? 3003L : 3600L;
-            vobus[^1] = vobus[^1] with { EndPts = lastScr + frameDuration };
+            if (vobus[i + 1].StartPts > vobus[i].StartPts)
+                vobus[i] = vobus[i] with { EndPts = vobus[i + 1].StartPts };
         }
 
-        return vobus;
+        // Sound may run on slightly after the last picture.
+        if (vobus.Count > 0 && lastAudioEnd > vobus[^1].EndPts)
+            vobus[^1] = vobus[^1] with { EndPts = lastAudioEnd };
+
+        return (vobus, audio);
+
+        void ScanPack(ReadOnlySpan<byte> pack, int sector)
+        {
+            if (!MpegPack.IsPack(pack))
+                return;
+
+            var position = MpegPack.FirstPes(pack);
+            while (MpegPack.TryReadPes(pack, ref position, out var pes))
+            {
+                if (pes.StreamId == MpegPack.Video)
+                    pictures!.Add(pack[pes.PayloadStart..pes.PayloadEnd], pes.Pts, sector);
+                else if (pes.StreamId == MpegPack.PrivateStream1 && pes.Pts is { } pts &&
+                         pes.PayloadStart + 1 < pes.PayloadEnd && pack[pes.PayloadStart] == 0x80) // first AC-3 stream
+                {
+                    audio.Add(new AudioPack(pts, vobus.Count - 1, sector));
+
+                    // The byte after the substream ID counts the 32 ms frames that start in this pack.
+                    lastAudioEnd = Math.Max(lastAudioEnd, pts + pack[pes.PayloadStart + 1] * 2880L);
+                }
+            }
+        }
+
+        void CloseVobu(long endOffset)
+        {
+            if (pictures is null)
+                return;
+
+            pictures.Finish();
+            var start = pictures.FirstPts ?? vobus[^1].Scr;
+            vobus[^1] = vobus[^1] with
+            {
+                EndOffset = endOffset,
+                StartPts = start,
+                EndPts = start + (long)Math.Max(pictures.PictureCount, 1) * DvdTime.TicksPerFrame(standard),
+                HasVideo = pictures.PictureCount > 0,
+                ReferenceEnds = pictures.ReferenceEnds,
+            };
+        }
     }
 
     /// <summary>
@@ -268,7 +302,7 @@ public static class DvdVobMuxer
         var buf = new byte[5];
         stream.Position = offset;
         var bytesRead = await stream.ReadAsync(buf, cancellationToken);
-        return bytesRead >= 5 ? ReadScr(buf, 0) : 0;
+        return bytesRead >= 5 ? MpegPack.ReadScr(buf) : 0;
     }
 
 
@@ -283,31 +317,16 @@ public static class DvdVobMuxer
         List<VobuScan> allVobus,
         int vobuIndex,
         List<int> sectorOffsets,
+        List<AudioPack> audio,
         int vobId,
         int cellId,
-        long cellElapsedPts,
-        int fps,
-        byte fpsCode)
+        VideoStandard standard)
     {
-        buf.Clear();
+        var cellElapsedPts = vobu.StartPts - allVobus[0].StartPts;
         var thisSector = sectorOffsets[vobuIndex];
 
-        // ── Pack header (14 bytes at 0x00) ───────────────────────────
-        buf[0] = 0x00; buf[1] = 0x00; buf[2] = 0x01; buf[3] = MPID_PACK;
-        WriteScr(buf, 4, vobu.StartPts);
-        // Mux rate: ~10.08 Mbps (standard DVD mux rate)
-        buf[10] = 0x01; buf[11] = 0x89; buf[12] = 0xC3;
-        buf[13] = 0xF8; // pack_stuffing_length = 0, marker bits
-
-        // ── System header (24 bytes at 0x0E) ─────────────────────────
-        buf[14] = 0x00; buf[15] = 0x00; buf[16] = 0x01; buf[17] = MPID_SYSTEM;
-        buf[18] = 0x00; buf[19] = 0x12; // header length = 18
-        buf[20] = 0x80; buf[21] = 0xC4; buf[22] = 0xE1; // rate bound
-        buf[23] = 0x04; buf[24] = 0x21; buf[25] = 0xFF; // audio/video bound
-        buf[26] = 0xE0; buf[27] = 0xE0; buf[28] = 0x58; // video E0
-        buf[29] = 0xC0; buf[30] = 0xC0; buf[31] = 0x20; // audio C0
-        buf[32] = 0xBD; buf[33] = 0xE0; buf[34] = 0x3A; // private1 BD
-        buf[35] = 0xBF; buf[36] = 0xE0; buf[37] = 0x02; // private2 BF
+        if (!vobu.HasSourceNav)
+            WriteNavHeaders(buf, vobu.Scr);
 
         // ── PCI packet (at 0x26) ─────────────────────────────────────
         buf[0x26] = 0x00; buf[0x27] = 0x00; buf[0x28] = 0x01; buf[0x29] = MPID_PRIVATE2;
@@ -318,7 +337,7 @@ public static class DvdVobMuxer
         Write32(buf, 0x2D, (uint)thisSector);            // nv_pck_lbn
         Write32(buf, 0x39, (uint)vobu.StartPts);         // vobu_s_ptm
         Write32(buf, 0x3D, (uint)vobu.EndPts);           // vobu_e_ptm
-        WriteBcdTime(buf, 0x45, cellElapsedPts, fps, fpsCode); // e_eltm (cell elapsed)
+        DvdTime.WriteBcd(buf[0x45..], cellElapsedPts, standard); // e_eltm (cell elapsed)
 
         // ── DSI packet (at 0x400) ────────────────────────────────────
         buf[0x400] = 0x00; buf[0x401] = 0x00; buf[0x402] = 0x01; buf[0x403] = MPID_PRIVATE2;
@@ -326,7 +345,7 @@ public static class DvdVobMuxer
         buf[0x406] = 0x01; // substream_id = 1 (DSI)
 
         // DSI_GI fields (absolute offsets matching dvdauthor)
-        Write32(buf, 0x407, (uint)vobu.StartPts);        // dsi_s_scr (SCR base, 90kHz)
+        Write32(buf, 0x407, (uint)vobu.Scr);             // dsi_s_scr (SCR base, 90kHz)
         Write32(buf, 0x40B, (uint)thisSector);            // dsi_lbn
 
         // VOBU end address (relative sector offset from NAV to last sector of this VOBU)
@@ -334,17 +353,22 @@ public static class DvdVobMuxer
         var dataSectors = CeilDiv(dataBytes, SectorSize);
         Write32(buf, 0x40F, (uint)dataSectors);           // vobu_ea
 
-        // Reference frame end sectors — simplified: point to last data sector.
-        Write32(buf, 0x413, (uint)dataSectors);           // ref1 end sector
-        Write32(buf, 0x417, (uint)dataSectors);           // ref2 end sector
-        Write32(buf, 0x41B, (uint)dataSectors);           // ref3 end sector
+        // End of the first three reference frames, used for fast forward. With fewer than
+        // three, the last is repeated; with none, use the whole VOBU.
+        for (var r = 0; r < 3; r++)
+        {
+            var end = vobu.ReferenceEnds.Count > 0
+                ? vobu.ReferenceEnds[Math.Min(r, vobu.ReferenceEnds.Count - 1)]
+                : dataSectors;
+            Write32(buf, 0x413 + r * 4, (uint)end);
+        }
 
         // VOB/Cell IDs
         Write16(buf, 0x41F, (ushort)vobId);               // vobu_vob_idn
         buf[0x422] = (byte)cellId;                         // vobu_c_idn
 
         // Cell elapsed time (same value as PCI e_eltm)
-        WriteBcdTime(buf, 0x423, cellElapsedPts, fps, fpsCode); // c_eltm
+        DvdTime.WriteBcd(buf[0x423..], cellElapsedPts, standard); // c_eltm
 
         // VOB-level start/end PTS (first VOBU's start, last VOBU's end)
         Write32(buf, 0x433, (uint)allVobus[0].StartPts);                // vob_v_s_ptm
@@ -380,12 +404,16 @@ public static class DvdVobMuxer
         else
             Write32(buf, 0x545, SRI_NONE);
 
+        // First audio pack to decode with this VOBU, so sound resumes in sync after a jump (0x599).
+        Write16(buf, 0x599, FindAudioOffset(audio, vobu, vobuIndex, sectorOffsets));
+
         // ── Forward/backward skip tables ─────────────────────────────
         FillSkipTables(buf, allVobus, vobuIndex, sectorOffsets);
     }
 
     /// <summary>
     /// Fills the 19-entry forward and backward time-based skip tables in the DSI.
+    /// Times before the first VOBU or after the last have no target.
     /// </summary>
     private static void FillSkipTables(
         Span<byte> buf,
@@ -393,46 +421,55 @@ public static class DvdVobMuxer
         int vobuIndex,
         List<int> sectorOffsets)
     {
-        var thisStartPts = vobus[vobuIndex].StartPts;
+        var start = vobus[vobuIndex].StartPts;
+        var lastForward = vobuIndex;
+        var lastBackward = vobuIndex;
 
-        var lastFwdIdx = vobuIndex;
-        var lastBwdIdx = vobuIndex;
-
-        for (var j = 0; j < 19; j++)
+        for (var j = 0; j < Timeline.Length; j++)
         {
-            var halfSeconds = Timeline[j];
-            var targetPtsFwd = thisStartPts + halfSeconds * 45000L;
-            var targetPtsBwd = thisStartPts - halfSeconds * 45000L;
+            var forward = FindVobuByPts(vobus, start + Timeline[j] * 45000L);
+            Write32(buf, 0x53D - j * 4, SkipEntry(forward, j >= 15 && forward > lastForward + 1));
+            lastForward = forward;
 
-            // Forward skip table
-            var fwdOff = 0x53D - j * 4;
-            var fwdIdx = FindVobuByPts(vobus, targetPtsFwd, vobuIndex, forward: true);
-            if (fwdIdx >= 0 && fwdIdx < vobus.Count)
-            {
-                // Skip bit: set when jumping over multiple VOBUs (dvdauthor: nff > vff + 1)
-                var fwdSkip = j >= 15 && fwdIdx > lastFwdIdx + 1;
-                Write32(buf, fwdOff, MakeVobuOffset(sectorOffsets, vobuIndex, fwdIdx, vobus, fwdSkip));
-                lastFwdIdx = fwdIdx;
-            }
-            else
-            {
-                Write32(buf, fwdOff, 0x3FFFFFFF);
-            }
-
-            // Backward skip table
-            var bwdOff = 0x549 + j * 4;
-            var bwdIdx = FindVobuByPts(vobus, targetPtsBwd, vobuIndex, forward: false);
-            if (bwdIdx >= 0 && bwdIdx < vobus.Count)
-            {
-                var bwdSkip = j >= 15 && bwdIdx < lastBwdIdx - 1;
-                Write32(buf, bwdOff, MakeVobuOffset(sectorOffsets, vobuIndex, bwdIdx, vobus, bwdSkip));
-                lastBwdIdx = bwdIdx;
-            }
-            else
-            {
-                Write32(buf, bwdOff, 0x3FFFFFFF);
-            }
+            var backward = FindVobuByPts(vobus, start - Timeline[j] * 45000L);
+            Write32(buf, 0x549 + j * 4, SkipEntry(backward, j >= 15 && backward < lastBackward - 1));
+            lastBackward = backward;
         }
+
+        uint SkipEntry(int target, bool skipsVobus) => target >= 0 && target < vobus.Count
+            ? MakeVobuOffset(sectorOffsets, vobuIndex, target, vobus, skipsVobus)
+            : 0x3FFFFFFF | (skipsVobus ? 0x40000000u : 0u);
+    }
+
+    /// <summary>
+    /// Signed offset, in sectors, from this NAV pack to the audio pack playing when the VOBU starts
+    /// (dvdauthor: findaudsect). Bit 15 means backwards; 0x3FFF means there is no audio.
+    /// </summary>
+    private static ushort FindAudioOffset(
+        List<AudioPack> audio, VobuScan vobu, int vobuIndex, List<int> sectorOffsets)
+    {
+        const ushort none = 0x3FFF;
+        if (audio.Count == 0)
+            return none;
+
+        int low = 0, high = audio.Count - 1;
+        while (low < high)
+        {
+            var middle = (low + high + 1) / 2;
+            if (vobu.StartPts < audio[middle].Pts)
+                high = middle - 1;
+            else
+                low = middle;
+        }
+
+        var pack = audio[low];
+        if (pack.Pts > vobu.EndPts)
+            return none;
+
+        var offset = sectorOffsets[pack.VobuIndex] + pack.Sector - sectorOffsets[vobuIndex];
+        if (Math.Abs(offset) > 0x1FFF)
+            return 0; // too far to express
+        return (ushort)(offset < 0 ? -offset | 0x8000 : offset);
     }
 
     /// <summary>
@@ -469,90 +506,65 @@ public static class DvdVobMuxer
     }
 
     /// <summary>
-    /// Finds the VOBU whose StartPts contains or is closest to targetPts.
-    /// Forward: returns the last VOBU whose StartPts &lt;= targetPts (the VOBU
-    /// that spans the target time, matching dvdauthor's findvobu behavior).
-    /// Backward: returns the first VOBU whose StartPts &lt;= targetPts.
+    /// Finds the VOBU showing at <paramref name="pts"/> (dvdauthor: findvobu).
+    /// Returns -1 before the first VOBU and Count at or after the end of the last.
     /// </summary>
-    private static int FindVobuByPts(List<VobuScan> vobus, long targetPts, int currentIndex, bool forward)
+    private static int FindVobuByPts(List<VobuScan> vobus, long pts)
     {
-        if (forward)
+        if (pts < vobus[0].StartPts)
+            return -1;
+        if (pts >= vobus[^1].EndPts)
+            return vobus.Count;
+
+        int low = 0, high = vobus.Count - 1;
+        while (low < high)
         {
-            var result = -1;
-            for (var i = currentIndex + 1; i < vobus.Count; i++)
-            {
-                if (vobus[i].StartPts <= targetPts)
-                    result = i;
-                else
-                    break;
-            }
-            return result;
+            var middle = (low + high + 1) / 2;
+            if (pts < vobus[middle].StartPts)
+                high = middle - 1;
+            else
+                low = middle;
         }
+        return low;
+    }
 
-        for (var i = currentIndex - 1; i >= 0; i--)
-        {
-            if (vobus[i].StartPts <= targetPts)
-                return i;
-        }
-        return -1;
+    /// <summary>Writes the pack header and DVD system header that start every NAV pack.</summary>
+    internal static void WriteNavHeaders(Span<byte> buf, long scr)
+    {
+        buf[0] = 0x00; buf[1] = 0x00; buf[2] = 0x01; buf[3] = MPID_PACK;
+        MpegPack.WriteScr(buf[4..], scr);
+        buf[10] = 0x01; buf[11] = 0x89; buf[12] = 0xC3; // mux rate 10.08 Mbps
+        buf[13] = 0xF8; // no pack stuffing
+
+        ReadOnlySpan<byte> systemHeader =
+        [
+            0x00, 0x00, 0x01, MPID_SYSTEM, 0x00, 0x12,
+            0x80, 0xC4, 0xE1, 0x04, 0xE1, 0x7F, // rate, audio and video bounds
+            0xB9, 0xE0, 0xE8, // all video streams
+            0xB8, 0xC0, 0x20, // all audio streams
+            0xBD, 0xE0, 0x3A, // private stream 1
+            0xBF, 0xE0, 0x02, // private stream 2
+        ];
+        systemHeader.CopyTo(buf[14..]);
     }
 
     /// <summary>
-    /// Reads a 33-bit SCR base from MPEG-2 pack header (5 bytes starting at offset).
-    /// Returns value in 90kHz PTS units. Matches dvdauthor's readscr().
-    /// </summary>
-    private static long ReadScr(byte[] buf, int offset)
-    {
-        if (offset + 5 > buf.Length)
-            return 0;
-        var b = buf.AsSpan(offset, 5);
-        return ((long)(b[0] & 0x38)) << 27
-             | (long)(b[0] & 0x03) << 28
-             | (long)b[1] << 20
-             | (long)(b[2] & 0xF8) << 12
-             | (long)(b[2] & 0x03) << 13
-             | (long)b[3] << 5
-             | (long)(b[4] & 0xF8) >> 3;
-    }
-
-    /// <summary>
-    /// Writes a 33-bit SCR base into MPEG-2 pack header format (5 bytes at offset).
-    /// Matches dvdauthor's writescr().
-    /// </summary>
-    private static void WriteScr(Span<byte> buf, int offset, long scr)
-    {
-        buf[offset]     = (byte)(((scr >> 27) & 0x38) | ((scr >> 28) & 0x03) | 0x44);
-        buf[offset + 1] = (byte)(scr >> 20);
-        buf[offset + 2] = (byte)(((scr >> 12) & 0xF8) | ((scr >> 13) & 0x03) | 0x04);
-        buf[offset + 3] = (byte)(scr >> 5);
-        buf[offset + 4] = (byte)(((scr << 3) & 0xF8) | 0x04);
-    }
-
-    private static void WriteBcdTime(Span<byte> buf, int offset, long pts, int fps, byte fpsCode)
-    {
-        var totalSeconds = (int)(pts / 90000);
-        var h = Math.Min(totalSeconds / 3600, 99);
-        var m = (totalSeconds / 60) % 60;
-        var s = totalSeconds % 60;
-        var f = (int)((pts % 90000) * fps / 90000);
-        buf[offset]     = (byte)(((h / 10) << 4) | (h % 10));
-        buf[offset + 1] = (byte)(((m / 10) << 4) | (m % 10));
-        buf[offset + 2] = (byte)(((s / 10) << 4) | (s % 10));
-        buf[offset + 3] = (byte)((fpsCode << 6) | ((f / 10) << 4) | (f % 10));
-    }
-
-    /// <summary>
-    /// Rewrites any private_stream_2 (0xBF) PES start codes in the buffer to
-    /// padding_stream (0xBE) so DVD players don't mistake source-file NAV packs
-    /// for real navigation data.
+    /// Turns leftover private_stream_2 packets (source NAV data) into padding so players don't read
+    /// them as navigation. Only packet headers are changed: AC-3 audio often contains the same bytes.
     /// </summary>
     private static void NeutralizePrivateStream2(Span<byte> buf)
     {
-        for (var i = 0; i <= buf.Length - 4; i++)
+        for (var offset = 0; offset + SectorSize <= buf.Length; offset += SectorSize)
         {
-            if (buf[i] == 0x00 && buf[i + 1] == 0x00 && buf[i + 2] == 0x01 && buf[i + 3] == MPID_PRIVATE2)
+            var pack = buf.Slice(offset, SectorSize);
+            if (!MpegPack.IsPack(pack))
+                continue;
+
+            var position = MpegPack.FirstPes(pack);
+            while (MpegPack.TryReadPes(pack, ref position, out var pes))
             {
-                buf[i + 3] = 0xBE; // padding_stream
+                if (pes.StreamId == MpegPack.PrivateStream2)
+                    pack[pes.IdOffset] = 0xBE; // padding_stream
             }
         }
     }
@@ -565,10 +577,21 @@ public static class DvdVobMuxer
 
     private static int CeilDiv(long a, long b) => (int)((a + b - 1) / b);
 
+    /// <summary>An audio pack with a timestamp, located by VOBU and sector within that VOBU.</summary>
+    private readonly record struct AudioPack(long Pts, int VobuIndex, int Sector);
+
     private sealed record VobuScan(
         long StartOffset,
         long EndOffset,
+        long Scr,
         long StartPts,
         long EndPts,
-        bool HasVideo);
+        bool HasVideo)
+    {
+        /// <summary>True when a source NAV pack sits in the sector before <see cref="StartOffset"/>.</summary>
+        public bool HasSourceNav { get; init; }
+
+        /// <summary>Sectors, relative to the NAV pack, where the first three I/P frames end.</summary>
+        public IReadOnlyList<int> ReferenceEnds { get; init; } = [];
+    }
 }

@@ -21,6 +21,8 @@ public delegate Task<string> MenuBackgroundRenderCallback(
 
 public sealed class NativeAuthoringPipeline : IDvdAuthoringBackend
 {
+    private const int MaxTitles = 99;
+
     private readonly DvdIfoSerializer _ifoSerializer = new();
     private readonly DvdPgcCompiler _pgcCompiler = new();
     private readonly DvdVobPlanner _vobPlanner = new();
@@ -51,6 +53,14 @@ public sealed class NativeAuthoringPipeline : IDvdAuthoringBackend
 
         var plan = CreatePlan(request.Project);
         Directory.CreateDirectory(request.WorkingDirectory);
+
+        // Title and title set numbers are limited to 99 by the DVD format.
+        if (request.Project.Videos.Count > MaxTitles || request.Project.Channels.Count > MaxTitles)
+        {
+            return new AuthoringResult(Kind, AuthoringResultStatus.Failed,
+                $"A DVD can hold at most {MaxTitles} videos and {MaxTitles} channels; this project has " +
+                $"{request.Project.Videos.Count} videos in {request.Project.Channels.Count} channels.", [], []);
+        }
 
         var outputPath = Path.Combine(request.WorkingDirectory, "native-authoring-plan.json");
         var payload = JsonSerializer.Serialize(plan, new JsonSerializerOptions { WriteIndented = true });
@@ -83,6 +93,7 @@ public sealed class NativeAuthoringPipeline : IDvdAuthoringBackend
         var vobFileSizes = new List<long>();
         var vobDurationsPts = new List<long>();
         var allVobuSectorOffsets = new List<IReadOnlyList<int>>();
+        var allVobuStartPts = new List<IReadOnlyList<long>>();
         var tempVobPaths = new List<string>();
         var tempWorkDir = Path.Combine(request.WorkingDirectory, "vob-work");
         Directory.CreateDirectory(tempWorkDir);
@@ -104,6 +115,7 @@ public sealed class NativeAuthoringPipeline : IDvdAuthoringBackend
             vobFileSizes.Add(muxResult.FileSizeBytes);
             vobDurationsPts.Add(muxResult.DurationPts);
             allVobuSectorOffsets.Add(muxResult.VobuSectorOffsets);
+            allVobuStartPts.Add(muxResult.VobuStartPts);
             tempVobPaths.Add(tempVobPath);
             nextStartSector += (int)(muxResult.FileSizeBytes / 2048);
         }
@@ -112,7 +124,7 @@ public sealed class NativeAuthoringPipeline : IDvdAuthoringBackend
 
         var channelAspect = request.Project.Videos.FirstOrDefault()?.AspectRatio ?? DvdAspectRatio.Wide16x9;
         var vtsIfo = DvdIfoWriter.WriteVtsIfo(standard, vobFileSizes, vobDurationsPts, allVobuSectorOffsets,
-            aspectRatio: channelAspect);
+            aspectRatio: channelAspect, vobuStartPts: allVobuStartPts);
         await File.WriteAllBytesAsync(Path.Combine(videoTsDirectory, "VTS_01_0.IFO"), vtsIfo, cancellationToken);
         await File.WriteAllBytesAsync(Path.Combine(videoTsDirectory, "VTS_01_0.BUP"), vtsIfo, cancellationToken);
 
@@ -207,6 +219,7 @@ public sealed class NativeAuthoringPipeline : IDvdAuthoringBackend
             var vobFileSizes = new List<long>();
             var vobDurationsPts = new List<long>();
             var allVobuSectorOffsets = new List<IReadOnlyList<int>>();
+            var allVobuStartPts = new List<IReadOnlyList<long>>();
             var tempVobPaths = new List<string>();
             var nextStartSector = 0;
 
@@ -226,6 +239,7 @@ public sealed class NativeAuthoringPipeline : IDvdAuthoringBackend
                 vobFileSizes.Add(muxResult.FileSizeBytes);
                 vobDurationsPts.Add(muxResult.DurationPts);
                 allVobuSectorOffsets.Add(muxResult.VobuSectorOffsets);
+                allVobuStartPts.Add(muxResult.VobuStartPts);
                 tempVobPaths.Add(tempVobPath);
                 nextStartSector += (int)(muxResult.FileSizeBytes / 2048);
             }
@@ -241,7 +255,8 @@ public sealed class NativeAuthoringPipeline : IDvdAuthoringBackend
                 endOfVideoAction: project.Settings.EndOfVideoAction,
                 nextChapterAction: useChapters ? TitleEndBehavior.PlayNextVideo : TitleEndBehavior.GoToMenu,
                 menuPageSectorOffsets: menuPageSectorOffsets.Count > 0 ? menuPageSectorOffsets : null,
-                aspectRatio: channelAspect);
+                aspectRatio: channelAspect,
+                vobuStartPts: allVobuStartPts);
 
             await File.WriteAllBytesAsync(Path.Combine(videoTsDirectory, $"{vtsTag}_0.IFO"), vtsIfo, cancellationToken);
             await File.WriteAllBytesAsync(Path.Combine(videoTsDirectory, $"{vtsTag}_0.BUP"), vtsIfo, cancellationToken);
@@ -335,46 +350,47 @@ public sealed class NativeAuthoringPipeline : IDvdAuthoringBackend
     }
 
     /// <summary>
-    /// Concatenates per-video temp VOB files into proper DVD title VOBs.
-    /// DVD spec: title VOBs are a single logical stream named VTS_xx_1.VOB through
-    /// VTS_xx_9.VOB, split at 1 GiB boundaries. Max ~9 GiB of title data per VTS.
+    /// Joins per-video temp VOBs into the title VOBs. DVD-Video treats these as one continuous
+    /// stream stored in VTS_xx_1.VOB to VTS_xx_9.VOB, each just under 1 GiB. A video may continue
+    /// from one file into the next, so files are always filled before moving on.
     /// </summary>
-    private static async Task ConcatenateTitleVobs(
-        List<string> tempVobPaths, string videoTsDirectory, string vtsTag,
-        CancellationToken cancellationToken)
+    internal static async Task ConcatenateTitleVobs(
+        IReadOnlyList<string> tempVobPaths, string videoTsDirectory, string vtsTag,
+        CancellationToken cancellationToken, long maxVobFileSize = 524_272L * 2048) // dvdauthor's limit
     {
-        const long maxVobFileSize = 1_073_741_824; // 1 GiB per DVD spec
         const int maxVobFiles = 9; // VTS_xx_1.VOB through VTS_xx_9.VOB
 
-        var vobFileNumber = 1;
-        var currentPath = Path.Combine(videoTsDirectory, $"{vtsTag}_{vobFileNumber}.VOB");
-        var currentStream = new FileStream(currentPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
-        long currentFileSize = 0;
+        var vobFileNumber = 0;
+        long remaining = 0;
+        FileStream? output = null;
+        var buffer = new byte[1 << 20];
 
         try
         {
+            OpenNext();
             foreach (var tempPath in tempVobPaths)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var tempSize = new FileInfo(tempPath).Length;
-
-                // Split to next VOB file if adding this video would exceed 1 GiB
-                if (currentFileSize > 0 && currentFileSize + tempSize > maxVobFileSize)
+                await using (var source = new FileStream(tempPath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true))
                 {
-                    await currentStream.DisposeAsync();
-                    vobFileNumber++;
-                    if (vobFileNumber > maxVobFiles)
-                        throw new InvalidOperationException(
-                            $"Title VOB data exceeds DVD maximum (~{maxVobFiles} GiB). Reduce video count or bitrate.");
-                    currentPath = Path.Combine(videoTsDirectory, $"{vtsTag}_{vobFileNumber}.VOB");
-                    currentStream = new FileStream(currentPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
-                    currentFileSize = 0;
-                }
+                    while (true)
+                    {
+                        var read = await source.ReadAsync(buffer, cancellationToken);
+                        if (read == 0)
+                            break;
 
-                {
-                    await using var src = new FileStream(tempPath, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, useAsync: true);
-                    await src.CopyToAsync(currentStream, cancellationToken);
-                    currentFileSize += tempSize;
+                        for (var written = 0; written < read;)
+                        {
+                            if (remaining == 0)
+                            {
+                                await output!.DisposeAsync();
+                                OpenNext();
+                            }
+                            var count = (int)Math.Min(read - written, remaining);
+                            await output!.WriteAsync(buffer.AsMemory(written, count), cancellationToken);
+                            written += count;
+                            remaining -= count;
+                        }
+                    }
                 }
 
                 File.Delete(tempPath);
@@ -382,7 +398,19 @@ public sealed class NativeAuthoringPipeline : IDvdAuthoringBackend
         }
         finally
         {
-            await currentStream.DisposeAsync();
+            if (output is not null)
+                await output.DisposeAsync();
+        }
+
+        void OpenNext()
+        {
+            if (++vobFileNumber > maxVobFiles)
+                throw new InvalidOperationException(
+                    $"Title VOB data exceeds DVD maximum (~{maxVobFiles} GiB). Reduce video count or bitrate.");
+            output = new FileStream(
+                Path.Combine(videoTsDirectory, $"{vtsTag}_{vobFileNumber}.VOB"),
+                FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+            remaining = maxVobFileSize;
         }
     }
 
@@ -450,10 +478,22 @@ public sealed class NativeAuthoringPipeline : IDvdAuthoringBackend
             "/usr/local/bin/mkisofs",
             "mkisofs",
         }.FirstOrDefault(File.Exists) ?? "mkisofs";
-        var temporaryIsoPath = Path.Combine(Path.GetTempPath(), $"tubeburn-{Guid.NewGuid():N}.iso");
+        var videoTsPath = Path.GetFullPath(Path.Combine(dvdRootDirectory, "VIDEO_TS"));
+        var audioTsPath = Path.GetFullPath(Path.Combine(dvdRootDirectory, "AUDIO_TS"));
+        if (!Directory.Exists(videoTsPath) || !Directory.Exists(audioTsPath))
+            return "VIDEO_TS and AUDIO_TS are required before ISO creation.";
+
+        var stagingDirectory = Path.Combine(Path.GetTempPath(), $"tubeburn-{Guid.NewGuid():N}");
+        var temporaryIsoPath = stagingDirectory + ".iso";
 
         try
         {
+            // -dvd-video places the files in the order, and at the sectors, that the IFOs promise.
+            // It needs a root holding only the DVD directories, so link just those two.
+            Directory.CreateDirectory(stagingDirectory);
+            Directory.CreateSymbolicLink(Path.Combine(stagingDirectory, "VIDEO_TS"), videoTsPath);
+            Directory.CreateSymbolicLink(Path.Combine(stagingDirectory, "AUDIO_TS"), audioTsPath);
+
             var startInfo = new ProcessStartInfo
             {
                 FileName = mkisofsPath,
@@ -463,28 +503,22 @@ public sealed class NativeAuthoringPipeline : IDvdAuthoringBackend
                 RedirectStandardError = true,
                 CreateNoWindow = true,
             };
-            var videoTsPath = Path.Combine(dvdRootDirectory, "VIDEO_TS");
-            var audioTsPath = Path.Combine(dvdRootDirectory, "AUDIO_TS");
-            if (!Directory.Exists(videoTsPath) || !Directory.Exists(audioTsPath))
-                return "VIDEO_TS and AUDIO_TS are required before ISO creation.";
-
-            // cdrtools' -dvd-video validation can loop on some valid native
-            // layouts. Graft only the two DVD directories into a UDF ISO.
-            startInfo.ArgumentList.Add("-udf");
-            startInfo.ArgumentList.Add("-iso-level");
-            startInfo.ArgumentList.Add("3");
-            startInfo.ArgumentList.Add("-R");
-            startInfo.ArgumentList.Add("-graft-points");
-            startInfo.ArgumentList.Add("-o");
-            startInfo.ArgumentList.Add(temporaryIsoPath);
-            startInfo.ArgumentList.Add($"VIDEO_TS={videoTsPath}");
-            startInfo.ArgumentList.Add($"AUDIO_TS={audioTsPath}");
+            foreach (var argument in new[] { "-f", "-dvd-video", "-udf", "-o", temporaryIsoPath, stagingDirectory })
+                startInfo.ArgumentList.Add(argument);
 
             using var process = Process.Start(startInfo)
                 ?? throw new InvalidOperationException($"Failed to start '{mkisofsPath}'.");
             var standardOutput = process.StandardOutput.ReadToEndAsync(cancellationToken);
             var standardError = process.StandardError.ReadToEndAsync(cancellationToken);
-            await process.WaitForExitAsync(cancellationToken);
+            try
+            {
+                await process.WaitForExitAsync(cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                try { process.Kill(entireProcessTree: true); } catch { /* already gone */ }
+                throw;
+            }
             _ = await standardOutput;
             var error = await standardError;
 
@@ -506,6 +540,8 @@ public sealed class NativeAuthoringPipeline : IDvdAuthoringBackend
         {
             if (File.Exists(temporaryIsoPath))
                 File.Delete(temporaryIsoPath);
+            if (Directory.Exists(stagingDirectory))
+                Directory.Delete(stagingDirectory, recursive: true); // removes the links, not their targets
         }
     }
 

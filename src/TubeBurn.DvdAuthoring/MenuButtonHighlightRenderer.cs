@@ -26,8 +26,7 @@ public static class MenuButtonHighlightRenderer
         var bitmap = new byte[width * height];
 
         // Apply PAR compensation to match SkiaMenuRenderer's pre-squeezed visual layout.
-        // Menus are 16:9 anamorphic; NTSC PAR = 40:33, PAL PAR = 64:45.
-        var parScale = standard == VideoStandard.Ntsc ? 33f / 40f : 45f / 64f;
+        var parScale = HorizontalScale(standard);
         var parOffset = 720f * (1f - parScale) / 2f;
 
         foreach (var button in buttons)
@@ -41,6 +40,13 @@ public static class MenuButtonHighlightRenderer
     }
 
     public static int GetWidth() => 720;
+
+    /// <summary>
+    /// Horizontal squeeze that offsets 16:9 pixel stretching (NTSC 40:33, PAL 64:45). The menu picture,
+    /// highlight bitmap and button areas must all use it, or highlights miss their buttons.
+    /// </summary>
+    public static float HorizontalScale(VideoStandard standard) =>
+        standard == VideoStandard.Ntsc ? 33f / 40f : 45f / 64f;
 
     public static int GetHeight(VideoStandard standard) =>
         standard == VideoStandard.Ntsc ? 480 : 576;

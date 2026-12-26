@@ -346,15 +346,14 @@ public sealed class DvdMenuSystemTests
         var luBase = pgciUtBase + (int)luOffset;
         var srpCount = BinaryPrimitives.ReadUInt16BigEndian(vmgIfo.AsSpan(luBase));
 
-        // VMGM has 1 extra title menu SRP + 3 page SRPs = 4
-        Assert.Equal(4, srpCount);
+        // One SRP per page; the first is also the title menu entry.
+        Assert.Equal(3, srpCount);
 
         // Read first_sector from each PGC's cell playback
         var firstSectors = new List<uint>();
         for (var i = 0; i < pages.Count; i++)
         {
-            // SRP[1+i] (skip title menu SRP at index 0) → PGC offset
-            var srpOff = luBase + 8 + (1 + i) * 8;
+            var srpOff = luBase + 8 + i * 8;
             var pgcOff = BinaryPrimitives.ReadUInt32BigEndian(vmgIfo.AsSpan(srpOff + 4));
             var pgcBase = luBase + (int)pgcOff;
 
@@ -438,8 +437,9 @@ public sealed class DvdMenuSystemTests
         var pgcOffset = BinaryPrimitives.ReadUInt32BigEndian(ifo.AsSpan(luBase + 8 + 4));
         var pgcBase = luBase + (int)pgcOffset;
 
-        // Still time at PGC offset 0xA2
-        Assert.Equal(0xFF, ifo[pgcBase + 0xA2]);
+        // Still time at PGC offset 0xA3 (0xA2 is the playback mode)
+        Assert.Equal(0, ifo[pgcBase + 0xA2]);
+        Assert.Equal(0xFF, ifo[pgcBase + 0xA3]);
     }
 
     [Fact]

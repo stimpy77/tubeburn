@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using SkiaSharp;
 using TubeBurn.Domain;
+using TubeBurn.DvdAuthoring;
 
 namespace TubeBurn.Infrastructure;
 
@@ -91,10 +92,8 @@ public static class SkiaMenuRenderer
         using var canvas = new SKCanvas(bitmap);
         RenderToCanvas(canvas, page, width, height, fontFamily, fontSize);
 
-        // Stretch to 16:9 display aspect ratio (PAR 40:33 for NTSC, 16:11 for PAL)
-        var displayWidth = standard == VideoStandard.Ntsc
-            ? (int)(width * 40.0 / 33.0)  // 873px
-            : (int)(width * 16.0 / 11.0); // 1047px
+        // Stretch to 16:9 display aspect ratio: 873px for NTSC, 1024px for PAL
+        var displayWidth = (int)Math.Round(width / MenuButtonHighlightRenderer.HorizontalScale(standard));
         using var stretched = new SKBitmap(displayWidth, height);
         using var stretchCanvas = new SKCanvas(stretched);
         stretchCanvas.DrawBitmap(bitmap, new SKRect(0, 0, displayWidth, height));
@@ -116,12 +115,6 @@ public static class SkiaMenuRenderer
         using var stream = File.OpenWrite(outputPath);
         data.SaveTo(stream);
     }
-
-    // NTSC 16:9 pixel aspect ratio = 40:33 ≈ 1.2121
-    // Pre-squeeze horizontally so content looks correct after player stretches to 16:9.
-    // Scale factor = 33/40 = 0.825; offset centers the squeezed content in the 720px frame.
-    private const float ParScale = 33f / 40f; // 0.825
-    private const float ParOffset = 720f * (1f - ParScale) / 2f; // ~63px centering offset
 
     private static void RenderToCanvas(SKCanvas canvas, MenuPage page, int width, int height,
         string? fontFamily = null, int fontSize = 0)
@@ -147,10 +140,14 @@ public static class SkiaMenuRenderer
             canvas.DrawRect(0, 0, width, height, overlayPaint);
         }
 
+        // Pre-squeeze horizontally so content looks correct after the player stretches to 16:9.
+        var parScale = MenuButtonHighlightRenderer.HorizontalScale(height == 480 ? VideoStandard.Ntsc : VideoStandard.Pal);
+        var parOffset = width * (1f - parScale) / 2f;
+
         // Apply PAR compensation: squeeze horizontally, center in frame
         canvas.Save();
-        canvas.Translate(ParOffset, 0);
-        canvas.Scale(ParScale, 1f);
+        canvas.Translate(parOffset, 0);
+        canvas.Scale(parScale, 1f);
 
         if (page.Type == MenuPageType.ChannelSelect)
             RenderChannelSelectContent(canvas, page, width, height, fontFamily, fontSize);

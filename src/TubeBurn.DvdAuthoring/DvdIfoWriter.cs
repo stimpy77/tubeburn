@@ -37,14 +37,12 @@ public static class DvdIfoWriter
         IReadOnlyList<int>? menuPageSectorOffsets = null)
     {
         var hasVmgmMenu = menuPages is not null && menuPages.Count > 0;
-        var fps = standard == VideoStandard.Ntsc ? 30 : 25;
-        var fpsFlag = standard == VideoStandard.Ntsc ? (byte)0xC0 : (byte)0x40;
         var codec = new DvdCommandCodec();
 
         // Layout: Sector 0 = VMG MAT (incl. FP_PGC at 0x400),
         //         Sector 1 = TT_SRPT,
         //         Sector 2+ = VMG_VTS_ATRT,
-        //         [optional] VMGM_PGCI_UT sectors
+        //         [optional] VMGM_PGCI_UT, VMGM_C_ADT, VMGM_VOBU_ADMAP sectors
         //         padded to MinIfoSectors.
         const int ttSrptSectors = 1;
 
@@ -66,7 +64,9 @@ public static class DvdIfoWriter
             vmgmPgciUtSectors = CeilDiv(pgciUtLen, SectorSize);
         }
 
-        var minSectors = vtsAtrtSec + vtsAtrtSectors + vmgmPgciUtSectors;
+        var vmgmCAdtSec = vtsAtrtSec + vtsAtrtSectors + vmgmPgciUtSectors;
+        var vmgmVobuAdSec = vmgmCAdtSec + (hasVmgmMenu ? MenuCellTableSectors(menuPages!.Count) : 0);
+        var minSectors = vmgmVobuAdSec + (hasVmgmMenu ? MenuVobuMapSectors(menuPages!.Count) : 0);
         var ifoSectors = Math.Max(minSectors, MinIfoSectors);
         var buffer = new byte[ifoSectors * SectorSize];
 
@@ -92,6 +92,8 @@ public static class DvdIfoWriter
         if (hasVmgmMenu)
         {
             Write32(mat, 0xC8, (uint)vmgmPgciUtSec);       // vmgm_pgci_ut sector
+            Write32(mat, 0xD8, (uint)vmgmCAdtSec);         // vmgm_c_adt sector
+            Write32(mat, 0xDC, (uint)vmgmVobuAdSec);       // vmgm_vobu_admap sector
 
             // VMGM video attributes at 0x100
             WriteVideoAttr(mat[0x100..], standard);
@@ -140,6 +142,8 @@ public static class DvdIfoWriter
         Write32(tt, 4, (uint)(8 + titleCount * 12 - 1));    // last_byte
 
         var titleGlobal = 0;
+        // Title sets follow the video manager (IFO + menu VOB + BUP) on the disc.
+        var vtsStartSector = (uint)(ifoSectors * 2 + menuVobSectors);
         for (var vts = 0; vts < vtsCount; vts++)
         {
             var titlesInVts = titlesPerVts is not null ? titlesPerVts[vts]
@@ -153,11 +157,17 @@ public static class DvdIfoWriter
                 var nrChapters = chaptersPerTitle is not null && titleGlobal < chaptersPerTitle.Count
                     ? chaptersPerTitle[titleGlobal] : 1;
                 Write16(e, 2, (ushort)nrChapters);               // chapters per title
-                e[4] = 0xFE;                                     // region mask: region 1 (USA)
+                // e[4..5] is the parental mask (not a region); 0 = no restriction.
                 e[6] = (byte)(vts + 1);                          // VTS number
                 e[7] = (byte)(t + 1);                             // title within VTS
+                Write32(e, 8, vtsStartSector);                   // where the title set starts
                 titleGlobal++;
             }
+
+            // 0x0C of a VTS IFO is its last sector, counted from its own start.
+            var ifoOfVts = vts < allVtsIfoData.Count ? allVtsIfoData[vts] : allVtsIfoData[0];
+            if (ifoOfVts.Length >= 0x10)
+                vtsStartSector += BinaryPrimitives.ReadUInt32BigEndian(ifoOfVts.AsSpan(0x0C)) + 1;
         }
 
         // ── VMG_VTS_ATRT ───────────────────────────────────────────
@@ -185,6 +195,8 @@ public static class DvdIfoWriter
         {
             WriteMenuPgciUt(buffer.AsSpan(vmgmPgciUtSec * SectorSize),
                 menuPages!, standard, menuPageSectorOffsets, menuVobSectors, isVmgm: true);
+            WriteMenuAddressTables(buffer.AsSpan(vmgmCAdtSec * SectorSize), buffer.AsSpan(vmgmVobuAdSec * SectorSize),
+                menuPages!.Count, menuPageSectorOffsets, menuVobSectors);
         }
 
         return buffer;
@@ -212,6 +224,7 @@ public static class DvdIfoWriter
     /// <param name="menuPages">Video-select menu pages for this VTS (null = no VTSM).</param>
     /// <param name="menuVobSizeBytes">Size of VTS_xx_0.VOB (menu VOB). Title VOB sectors offset by this.</param>
     /// <param name="endOfVideoAction">What happens when a video finishes naturally.</param>
+    /// <param name="vobuStartPts">VOBU start times per title, relative to the title (for the seek time map).</param>
     /// <param name="nextChapterAction">What >>| does. PlayNextVideo = multi-chapter topology, GoToMenu = multi-title topology.</param>
     public static byte[] WriteVtsIfo(
         VideoStandard standard,
@@ -223,11 +236,10 @@ public static class DvdIfoWriter
         TitleEndBehavior endOfVideoAction = TitleEndBehavior.GoToMenu,
         TitleEndBehavior nextChapterAction = TitleEndBehavior.PlayNextVideo,
         IReadOnlyList<int>? menuPageSectorOffsets = null,
-        DvdAspectRatio aspectRatio = DvdAspectRatio.Wide16x9)
+        DvdAspectRatio aspectRatio = DvdAspectRatio.Wide16x9,
+        IReadOnlyList<IReadOnlyList<long>>? vobuStartPts = null)
     {
         var videoCount = vobFileSizes.Count;
-        var fps = standard == VideoStandard.Ntsc ? 30 : 25;
-        var fpsFlag = standard == VideoStandard.Ntsc ? (byte)0xC0 : (byte)0x40;
         var hasMenu = menuPages is not null && menuPages.Count > 0;
         var menuVobSectors = CeilDiv(menuVobSizeBytes, SectorSize);
 
@@ -286,6 +298,18 @@ public static class DvdIfoWriter
         var vobuAdLen = 4 + totalVobuEntries * 4;
         var vobuAdSectors = CeilDiv(vobuAdLen, SectorSize);
 
+        // VTS_TMAPT (time map: where to find each moment of a title)
+        var durations = new long[videoCount];
+        for (var i = 0; i < videoCount; i++)
+        {
+            durations[i] = vobDurationsPts is not null && i < vobDurationsPts.Count
+                ? vobDurationsPts[i]
+                : EstimateDurationSeconds(vobFileSizes[i]) * 90000L;
+        }
+        var timeMap = vobuStartPts is not null && vobuSectorOffsets is not null
+            ? BuildTimeMap(standard, multiChapter, durations, vobuStartPts, vobuSectorOffsets)
+            : null;
+
         // VTSM_PGCI_UT (menu PGC table for video-select menus)
         var vtsmPgciUtSectors = 0;
         if (hasMenu)
@@ -306,6 +330,9 @@ public static class DvdIfoWriter
         }
         var pttSec = sec; sec += pttSectors;
         var pgcitSec = sec; sec += pgcitSectors;
+        var tmaptSec = sec; sec += CeilDiv(timeMap?.Length ?? 0, SectorSize);
+        var vtsmCAdtSec = sec; sec += hasMenu ? MenuCellTableSectors(menuPages!.Count) : 0;
+        var vtsmVobuAdSec = sec; sec += hasMenu ? MenuVobuMapSectors(menuPages!.Count) : 0;
         var cAdtSec = sec; sec += cAdtSectors;
         var vobuAdSec = sec; sec += vobuAdSectors;
 
@@ -322,7 +349,7 @@ public static class DvdIfoWriter
         Write32(mat, 0x0C, (uint)(ifoSectors + totalVobSectors + ifoSectors - 1));
         Write32(mat, 0x1C, (uint)(ifoSectors - 1));
         mat[0x21] = 0x11;
-        Write32(mat, 0x22, 0x000000FE);                        // VTS_CAT: region 1 (USA)
+        // 0x22: VTS category stays 0 (unspecified). The region mask exists only in the VMG.
         Write32(mat, 0x80, 0x7FF);
 
         // vtstt_vobs start: after IFO + menu VOB
@@ -333,9 +360,17 @@ public static class DvdIfoWriter
         Write32(mat, 0xE0, (uint)cAdtSec);
         Write32(mat, 0xE4, (uint)vobuAdSec);
 
+        if (timeMap is not null)
+        {
+            Write32(mat, 0xD4, (uint)tmaptSec);
+            timeMap.CopyTo(buffer.AsSpan(tmaptSec * SectorSize));
+        }
+
         if (hasMenu)
         {
             Write32(mat, 0xD0, (uint)vtsmPgciUtSec);           // vtsm_pgci_ut sector
+            Write32(mat, 0xD8, (uint)vtsmCAdtSec);             // vtsm_c_adt sector
+            Write32(mat, 0xDC, (uint)vtsmVobuAdSec);           // vtsm_vobu_admap sector
 
             // VTSM_VOBS start sector (menu VOB is right after IFO)
             Write32(mat, 0xC0, (uint)ifoSectors);
@@ -359,6 +394,8 @@ public static class DvdIfoWriter
         {
             WriteMenuPgciUt(buffer.AsSpan(vtsmPgciUtSec * SectorSize),
                 menuPages!, standard, menuPageSectorOffsets, (int)menuVobSectors);
+            WriteMenuAddressTables(buffer.AsSpan(vtsmCAdtSec * SectorSize), buffer.AsSpan(vtsmVobuAdSec * SectorSize),
+                menuPages!.Count, menuPageSectorOffsets, (int)menuVobSectors);
         }
 
         // ── VTS_PTT_SRPT ──────────────────────────────────────────
@@ -409,16 +446,16 @@ public static class DvdIfoWriter
         if (multiChapter)
         {
             WriteMultiChapterPgc(pgcit.Slice(pgcDataOffset, pgcLen),
-                videoCount, vobFileSizes, vobDurationsPts, vobStart, vobSectors,
-                vobuSectorOffsets, endOfVideoAction, fps, fpsFlag,
+                videoCount, durations, vobStart, vobSectors,
+                vobuSectorOffsets, endOfVideoAction, standard,
                 cmdTblLen, progMapLen, nCellCmds);
         }
         else
         {
             WriteMultiTitlePgcs(pgcit, pgcDataOffset, pgcLen,
-                videoCount, vobFileSizes, vobDurationsPts, vobStart, vobSectors,
+                videoCount, durations, vobStart, vobSectors,
                 vobuSectorOffsets, endOfVideoAction, nextChapterAction, menuPages,
-                fps, fpsFlag, cmdTblLen, progMapLen);
+                standard, cmdTblLen, progMapLen);
         }
 
         // ── VTS_C_ADT ─────────────────────────────────────────────
@@ -461,27 +498,18 @@ public static class DvdIfoWriter
     /// </summary>
     private static void WriteMultiChapterPgc(
         Span<byte> pgc, int videoCount,
-        IReadOnlyList<long> vobFileSizes, IReadOnlyList<long>? vobDurationsPts,
-        long[] vobStart, long[] vobSectors,
+        long[] durations, long[] vobStart, long[] vobSectors,
         IReadOnlyList<IReadOnlyList<int>>? vobuSectorOffsets,
         TitleEndBehavior endOfVideoAction,
-        int fps, byte fpsFlag,
+        VideoStandard standard,
         int cmdTblLen, int progMapLen, int nCellCmds)
     {
         pgc[0x02] = (byte)videoCount;                           // nr_of_programs = N
         pgc[0x03] = (byte)videoCount;                           // nr_of_cells = N
 
-        // PGC duration = sum of all video durations
-        var totalDurationSeconds = 0;
-        for (var i = 0; i < videoCount; i++)
-        {
-            totalDurationSeconds += vobDurationsPts is not null && i < vobDurationsPts.Count
-                ? (int)(vobDurationsPts[i] / 90000)
-                : EstimateDurationSeconds(vobFileSizes[i]);
-        }
-        WriteBcdTime(pgc[0x04..], totalDurationSeconds, fps, fpsFlag);
+        DvdTime.WriteBcd(pgc[0x04..], durations.Sum(), standard);
 
-        Write16(pgc, 0x0C, 0x8000);                            // prohibited UOP
+        Write16(pgc, 0x0C, 0x8000);                            // audio stream 0 available
 
         // No next/prev PGC (single PGC in multi-chapter mode)
 
@@ -530,10 +558,7 @@ public static class DvdIfoWriter
             if (nCellCmds > 0)
                 cell[3] = (byte)(c + 1); // cell_cmd_nr (1-based)
 
-            var dur = vobDurationsPts is not null && c < vobDurationsPts.Count
-                ? (int)(vobDurationsPts[c] / 90000)
-                : EstimateDurationSeconds(vobFileSizes[c]);
-            WriteBcdTime(cell[4..], dur, fps, fpsFlag);
+            DvdTime.WriteBcd(cell[4..], durations[c], standard);
             var lastSector = (uint)(vobStart[c] + vobSectors[c] - 1);
             Write32(cell, 8, (uint)vobStart[c]);
             Write32(cell, 12, lastSector);            // first_ilvu_end_sector (= last_sector for non-interleaved)
@@ -560,12 +585,11 @@ public static class DvdIfoWriter
     private static void WriteMultiTitlePgcs(
         Span<byte> pgcit, int pgcDataOffset, int pgcLen,
         int videoCount,
-        IReadOnlyList<long> vobFileSizes, IReadOnlyList<long>? vobDurationsPts,
-        long[] vobStart, long[] vobSectors,
+        long[] durations, long[] vobStart, long[] vobSectors,
         IReadOnlyList<IReadOnlyList<int>>? vobuSectorOffsets,
         TitleEndBehavior endOfVideoAction, TitleEndBehavior nextChapterAction,
         IReadOnlyList<MenuPage>? menuPages,
-        int fps, byte fpsFlag,
+        VideoStandard standard,
         int cmdTblLen, int progMapLen)
     {
         for (var i = 0; i < videoCount; i++)
@@ -575,10 +599,7 @@ public static class DvdIfoWriter
             pgc[0x02] = 1;                                     // nr_of_programs = 1
             pgc[0x03] = 1;                                     // nr_of_cells = 1
 
-            var durationSeconds = vobDurationsPts is not null && i < vobDurationsPts.Count
-                ? (int)(vobDurationsPts[i] / 90000)
-                : EstimateDurationSeconds(vobFileSizes[i]);
-            WriteBcdTime(pgc[0x04..], durationSeconds, fps, fpsFlag);
+            DvdTime.WriteBcd(pgc[0x04..], durations[i], standard);
 
             Write16(pgc, 0x0C, 0x8000);
 
@@ -631,7 +652,7 @@ public static class DvdIfoWriter
 
             var c = pgc.Slice(cpbOff, 24);
             c[0] = 0x02; // STC_discontinuity: each PGC plays a different VOB with its own SCR timeline
-            WriteBcdTime(c[4..], durationSeconds, fps, fpsFlag);
+            DvdTime.WriteBcd(c[4..], durations[i], standard);
             var lastSector = (uint)(vobStart[i] + vobSectors[i] - 1);
             Write32(c, 8, (uint)vobStart[i]);
             Write32(c, 12, lastSector);              // first_ilvu_end_sector (= last_sector for non-interleaved)
@@ -661,8 +682,7 @@ public static class DvdIfoWriter
         int totalMenuVobSectors = 0,
         bool isVmgm = false)
     {
-        var fpsFlag = standard == VideoStandard.Ntsc ? (byte)0xC0 : (byte)0x40;
-        var fps = standard == VideoStandard.Ntsc ? 30 : 25;
+        var oneSecond = DvdTime.TicksPerSecond(standard);
         var pgcCount = menuPages.Count;
 
         // One SRP per PGC. The first PGC carries the entry-PGC flag: title menu (0x82)
@@ -717,10 +737,11 @@ public static class DvdIfoWriter
             pgc[0x03] = 1;                                      // nr_of_cells = 1
 
             // PGC playback time: 1 second nominal duration
-            pgc[0x04] = 0x00; pgc[0x05] = 0x00; pgc[0x06] = 0x01; pgc[0x07] = fpsFlag;
+            DvdTime.WriteBcd(pgc[0x04..], oneSecond, standard);
 
-            // Subpicture stream 0 present
-            Write32(pgc, 0x14, 0x80000000);
+            // Subpicture stream 0 present: PGC_SPST_CTL starts at 0x1C, after 8 audio entries at 0x0C.
+            // Players need this to show the button highlights.
+            Write32(pgc, 0x1C, 0x80000000);
 
             // PGC subpicture CLUT (16 entries × 4 bytes at offset 0xA4)
             // Format per entry: 0x00_YY_CR_CB (YCbCr color space)
@@ -731,8 +752,8 @@ public static class DvdIfoWriter
             // Entry 2: light blue (Y=120, Cb=160, Cr=90) — used for button selection highlight
             Write32(pgc, 0xA4 + 2 * 4, 0x00785AA0);
 
-            // PGC still_time at 0xA2 (byte in PGC)
-            pgc[0xA2] = 0xFF;                                   // infinite still
+            // PGC still_time at 0xA3 (0xA2 is the playback mode, where 0 = sequential)
+            pgc[0xA3] = 0xFF;                                   // infinite still
 
             // Navigation: next/prev for pagination
             if (i < pgcCount - 1)
@@ -771,22 +792,13 @@ public static class DvdIfoWriter
 
             // Cell playback (24 bytes) — references menu VOB
             var c = pgc.Slice(cpbOff, 24);
-            c[0] = 0x00; // cell_category byte 0: block_mode=0, seamless=0, etc.
+            c[0] = 0x02; // STC_discontinuity: each page has its own clock
             // c[1] = 0 byte 1: playback_mode=0, restricted=0, cell_type=0
             c[2] = 0xFF; // cell still_time = infinite (hold frame for button interaction)
-            WriteBcdTime(c[4..], 1, fps, fpsFlag); // 1 second nominal duration
+            DvdTime.WriteBcd(c[4..], oneSecond, standard); // 1 second nominal duration
 
             // Cell sectors — point to this page's VOBU within menu VOB
-            var pageSector = pageSectorOffsets is not null && i < pageSectorOffsets.Count
-                ? (uint)pageSectorOffsets[i] : 0u;
-            // Last sector: next page start - 1, or total VOB end for last page
-            uint lastSector;
-            if (pageSectorOffsets is not null && i + 1 < pageSectorOffsets.Count)
-                lastSector = (uint)(pageSectorOffsets[i + 1] - 1);
-            else if (totalMenuVobSectors > 0)
-                lastSector = (uint)(totalMenuVobSectors - 1);
-            else
-                lastSector = pageSector;
+            var (pageSector, lastSector) = MenuPageSectors(pageSectorOffsets, i, totalMenuVobSectors);
             Write32(c, 8, pageSector);                          // first_sector
             Write32(c, 12, lastSector);                         // first_ilvu_end_sector (= last_sector for non-interleaved)
             Write32(c, 16, pageSector);                         // last_vobu_start
@@ -799,15 +811,129 @@ public static class DvdIfoWriter
         }
     }
 
+    private static (uint First, uint Last) MenuPageSectors(IReadOnlyList<int>? pageSectorOffsets, int page, int totalSectors)
+    {
+        var first = pageSectorOffsets is not null && page < pageSectorOffsets.Count ? (uint)pageSectorOffsets[page] : 0u;
+        // Last sector: next page start - 1, or total VOB end for last page
+        if (pageSectorOffsets is not null && page + 1 < pageSectorOffsets.Count)
+            return (first, (uint)(pageSectorOffsets[page + 1] - 1));
+        return (first, totalSectors > 0 ? (uint)(totalSectors - 1) : first);
+    }
+
+    private static int MenuCellTableSectors(int pageCount) => CeilDiv(8 + pageCount * 12, SectorSize);
+
+    private static int MenuVobuMapSectors(int pageCount) => CeilDiv(4 + pageCount * 4, SectorSize);
+
+    /// <summary>
+    /// Writes the menu C_ADT (cell addresses) and VOBU_ADMAP. The menu VOB is one VOB with one
+    /// cell, holding one VOBU, per page.
+    /// </summary>
+    private static void WriteMenuAddressTables(
+        Span<byte> cellTable, Span<byte> vobuMap, int pageCount,
+        IReadOnlyList<int>? pageSectorOffsets, int totalSectors)
+    {
+        Write16(cellTable, 0, 1);                               // number of VOBs
+        Write32(cellTable, 4, (uint)(8 + pageCount * 12 - 1));
+        Write32(vobuMap, 0, (uint)(4 + pageCount * 4 - 1));
+
+        for (var i = 0; i < pageCount; i++)
+        {
+            var (first, last) = MenuPageSectors(pageSectorOffsets, i, totalSectors);
+            var entry = cellTable.Slice(8 + i * 12, 12);
+            Write16(entry, 0, 1);                               // vob_id
+            entry[2] = (byte)(i + 1);                           // cell_id
+            Write32(entry, 4, first);
+            Write32(entry, 8, last);
+            Write32(vobuMap, 4 + i * 4, first);
+        }
+    }
+
+    /// <summary>
+    /// Builds VTS_TMAPT: for each PGC, the VOBU playing at every N seconds. Players use it for
+    /// time search. Follows dvdauthor's CreateTMAPT.
+    /// </summary>
+    private static byte[] BuildTimeMap(
+        VideoStandard standard, bool singlePgc, long[] durations,
+        IReadOnlyList<IReadOnlyList<long>> vobuStartPts, IReadOnlyList<IReadOnlyList<int>> vobuSectors)
+    {
+        const int maxEntries = 2040; // the format allows 2048
+        var ticksPerSecond = DvdTime.TicksPerSecond(standard);
+        var maps = new List<byte[]>();
+
+        for (var pgc = 0; pgc < (singlePgc ? 1 : durations.Length); pgc++)
+        {
+            var firstCell = singlePgc ? 0 : pgc;
+            var lastCell = singlePgc ? durations.Length - 1 : pgc;
+
+            long total = 0;
+            for (var c = firstCell; c <= lastCell; c++)
+                total += durations[c];
+
+            var seconds = (int)(Math.Max(total - 1, 0) / ticksPerSecond);
+            var unit = Math.Max(CeilDiv(seconds, maxEntries), 1);
+            var count = seconds / unit;
+            var map = new byte[4 + count * 4];
+            map[0] = (byte)unit;
+            Write16(map, 2, (ushort)count);
+
+            var cell = firstCell;
+            var vobu = 0;
+            long cellStart = 0;
+            for (var j = 0; j < count; j++)
+            {
+                MoveTo((long)(j + 1) * unit * ticksPerSecond);
+                var sector = (uint)vobuSectors[cell][vobu];
+                var entryCell = cell;
+
+                // Bit 31: the next entry is in another cell, or past the end.
+                var next = (long)(j + 2) * unit * ticksPerSecond;
+                if (next >= total)
+                    sector |= 0x80000000;
+                else
+                {
+                    MoveTo(next);
+                    if (cell != entryCell)
+                        sector |= 0x80000000;
+                }
+                Write32(map, 4 + j * 4, sector);
+            }
+            maps.Add(map);
+
+            // Times only increase, so continue from the previous position.
+            void MoveTo(long time)
+            {
+                while (cell < lastCell && time >= cellStart + durations[cell])
+                {
+                    cellStart += durations[cell++];
+                    vobu = 0;
+                }
+                var starts = vobuStartPts[cell];
+                while (vobu + 1 < starts.Count && starts[vobu + 1] <= time - cellStart)
+                    vobu++;
+            }
+        }
+
+        var table = new byte[8 + maps.Count * 4 + maps.Sum(m => m.Length)];
+        Write16(table, 0, (ushort)maps.Count);
+        Write32(table, 4, (uint)(table.Length - 1));
+        var offset = 8 + maps.Count * 4;
+        for (var i = 0; i < maps.Count; i++)
+        {
+            Write32(table, 8 + i * 4, (uint)offset);
+            maps[i].CopyTo(table, offset);
+            offset += maps[i].Length;
+        }
+        return table;
+    }
+
     private static void WriteVideoAttr(Span<byte> dest, VideoStandard standard, DvdAspectRatio aspectRatio = DvdAspectRatio.Wide16x9)
     {
-        // bits[15:14]=01 (MPEG-2), bits[13:12]=standard, bits[9:8]=aspect ratio
+        // bits 15-14: 01 = MPEG-2; 13-12: 00 = NTSC, 01 = PAL; 11-10: aspect, 00 = 4:3, 11 = 16:9;
+        // 9-8: how a 4:3 TV may show 16:9 (00 = pan-scan or letterbox, 11 = neither, for 4:3 video).
         ushort v = 0x4000;
         if (standard == VideoStandard.Pal)
             v |= 0x1000;
-        if (aspectRatio == DvdAspectRatio.Standard4x3)
-            v |= 0x0300; // bits[9:8] = 11 = 4:3
-        // bits[9:8] = 00 = 16:9 (default)
+        v |= aspectRatio == DvdAspectRatio.Standard4x3 ? (ushort)0x0300 : (ushort)0x0C00;
         Write16(dest, 0, v);
     }
 
@@ -820,21 +946,6 @@ public static class DvdIfoWriter
     private static int CeilDiv(long a, int b) => (int)((a + b - 1) / b);
 
     private static int CeilDiv(long a, long b) => (int)((a + b - 1) / b);
-
-    /// <summary>
-    /// Encode a duration as DVD BCD playback time (4 bytes: hh mm ss ff).
-    /// Frame-rate flag goes in the upper 2 bits of the frame byte.
-    /// </summary>
-    private static void WriteBcdTime(Span<byte> dest, int totalSeconds, int fps, byte fpsFlag)
-    {
-        var h = Math.Min(totalSeconds / 3600, 99);
-        var m = (totalSeconds / 60) % 60;
-        var s = totalSeconds % 60;
-        dest[0] = (byte)(((h / 10) << 4) | (h % 10));
-        dest[1] = (byte)(((m / 10) << 4) | (m % 10));
-        dest[2] = (byte)(((s / 10) << 4) | (s % 10));
-        dest[3] = fpsFlag;
-    }
 
     /// <summary>
     /// Estimate playback duration from VOB file size.
