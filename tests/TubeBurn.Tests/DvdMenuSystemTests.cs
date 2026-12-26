@@ -743,8 +743,8 @@ public sealed class DvdMenuSystemTests
         var pgcCount = BinaryPrimitives.ReadUInt16BigEndian(ifo.AsSpan(pgcitBase));
         Assert.Equal(4, pgcCount);
 
-        Assert.Equal(0x80, ifo[pgcitBase + 8]);      // PGC 1 = entry PGC (no block/parental flags)
-        Assert.Equal(0x80, ifo[pgcitBase + 8 + 8]);  // PGC 2 = entry PGC
+        Assert.Equal(0x81, ifo[pgcitBase + 8]);      // PGC 1 = entry PGC for title 1
+        Assert.Equal(0x82, ifo[pgcitBase + 8 + 8]);  // PGC 2 = entry PGC for title 2
 
         // Post-commands: ALL return to menu (CallSS VTSM)
         for (var t = 0; t < pgcCount; t++)
@@ -951,6 +951,36 @@ public sealed class DvdMenuSystemTests
         Assert.Equal(0x00, bytes[2]); // ptt high bits
         Assert.Equal(0x03, bytes[3]); // ptt = 3
         Assert.Equal(0x01, bytes[5]); // title = 1
+    }
+
+    [Theory]
+    [InlineData(1, true, 1)]    // multi-chapter: a single title
+    [InlineData(12, true, 1)]   // multi-chapter: 12 videos still share title 1
+    [InlineData(1, false, 1)]
+    [InlineData(12, false, 12)] // multi-title: one title per video
+    [InlineData(99, false, 99)] // DVD limit on title count
+    public void VtsPgcit_entries_carry_their_title_number(int videoCount, bool multiChapter, int expectedPgcCount)
+    {
+        var menuPages = new List<MenuPage>
+        {
+            new("Test", 1, [MakeButton(80, 80, 240, 120)], "", MenuPageType.VideoSelect),
+        };
+
+        var ifo = DvdIfoWriter.WriteVtsIfo(
+            VideoStandard.Ntsc,
+            Enumerable.Repeat(170_000L, videoCount).ToList(),
+            menuPages: multiChapter ? menuPages : null,
+            menuVobSizeBytes: multiChapter ? 2048 * 10 : 0);
+
+        var pgcitBase = (int)BinaryPrimitives.ReadUInt32BigEndian(ifo.AsSpan(0xCC)) * 2048;
+        Assert.Equal(expectedPgcCount, BinaryPrimitives.ReadUInt16BigEndian(ifo.AsSpan(pgcitBase)));
+
+        for (var i = 0; i < expectedPgcCount; i++)
+        {
+            var srp = pgcitBase + 8 + i * 8;
+            Assert.Equal(0x80 | (i + 1), ifo[srp]);  // entry PGC flag + title number
+            Assert.Equal(0, ifo[srp + 1]);           // no block mode/type
+        }
     }
 
     // ── Helpers ───────────────────────────────────────────────────

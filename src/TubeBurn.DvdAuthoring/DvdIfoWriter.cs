@@ -399,7 +399,10 @@ public static class DvdIfoWriter
         for (var i = 0; i < pgcCount; i++)
         {
             var srp = pgcit.Slice(8 + i * 8, 8);
-            srp[0] = 0x80; // entry PGC (bit 7), no block/parental flags
+            // Entry PGC (bit 7) + title number (bits 6-0), as dvdauthor does (dvdpgc.c).
+            // Block mode/type live in srp[1]. Title 0 breaks time display and seeking
+            // in Apple's DVD Player, which finds the PGC by title number.
+            srp[0] = (byte)(0x80 | (i + 1));
             Write32(srp, 4, (uint)(pgcDataOffset + i * pgcLen));
         }
 
