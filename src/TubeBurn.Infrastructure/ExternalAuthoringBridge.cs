@@ -6,7 +6,6 @@ namespace TubeBurn.Infrastructure;
 
 public sealed record ExternalAuthoringPlan(
     ToolAvailability AuthoringTool,
-    ToolAvailability IsoBuilderTool,
     IReadOnlyList<DvdToolCommand> Commands);
 
 public sealed class ExternalAuthoringBridge : IDvdAuthoringBackend
@@ -23,21 +22,13 @@ public sealed class ExternalAuthoringBridge : IDvdAuthoringBackend
         var projectXmlPath = Path.Combine(request.WorkingDirectory, "project.xml");
 
         var authoringResolution = ExternalToolPathResolver.Resolve("dvdauthor", settings.ExternalAuthoringToolPath);
-        var isoResolution = ExternalToolPathResolver.Resolve("mkisofs", settings.IsoBuilderToolPath);
         var authoringToolPath = authoringResolution.ResolvedPath;
-        var isoBuilderPath = isoResolution.ResolvedPath;
 
         var authoringTool = new ToolAvailability(
             "dvdauthor",
             authoringToolPath is not null,
             authoringToolPath,
             authoringResolution.Message);
-
-        var isoBuilderTool = new ToolAvailability(
-            "mkisofs",
-            isoBuilderPath is not null,
-            isoBuilderPath,
-            isoResolution.Message);
 
         var commands = new List<DvdToolCommand>();
 
@@ -58,22 +49,7 @@ public sealed class ExternalAuthoringBridge : IDvdAuthoringBackend
                     "Build DVD table of contents"));
         }
 
-        if (isoBuilderPath is not null)
-        {
-            commands.Add(
-                new DvdToolCommand(
-                    isoBuilderPath,
-                    [
-                        "-udf", "-iso-level", "3", "-R", "-graft-points", "-o",
-                        Path.Combine(request.WorkingDirectory, "tubeburn.iso"),
-                        $"VIDEO_TS={Path.Combine(request.WorkingDirectory, "VIDEO_TS")}",
-                        $"AUDIO_TS={Path.Combine(request.WorkingDirectory, "AUDIO_TS")}",
-                    ],
-                    request.WorkingDirectory,
-                    "Build DVD image"));
-        }
-
-        return new ExternalAuthoringPlan(authoringTool, isoBuilderTool, commands);
+        return new ExternalAuthoringPlan(authoringTool, commands);
     }
 
     public async Task<AuthoringResult> AuthorAsync(DvdBuildRequest request, CancellationToken cancellationToken)
@@ -84,15 +60,19 @@ public sealed class ExternalAuthoringBridge : IDvdAuthoringBackend
         var projectXmlPath = _projectFileWriter.Write(request.Project, request.WorkingDirectory);
         var plan = CreatePlan(request);
 
-        if (!plan.AuthoringTool.IsAvailable || !plan.IsoBuilderTool.IsAvailable)
+        if (!plan.AuthoringTool.IsAvailable)
         {
             return new AuthoringResult(
                 Kind,
                 AuthoringResultStatus.Failed,
-                $"{plan.AuthoringTool.Message} {plan.IsoBuilderTool.Message}".Trim(),
+                plan.AuthoringTool.Message,
                 [projectXmlPath],
                 plan.Commands);
         }
+
+        // Burning uses whatever image is there, so one of an earlier build must not survive.
+        var isoPath = Path.Combine(request.WorkingDirectory, "tubeburn.iso");
+        File.Delete(isoPath);
 
         foreach (var command in plan.Commands)
         {
@@ -129,11 +109,13 @@ public sealed class ExternalAuthoringBridge : IDvdAuthoringBackend
             }
         }
 
+        await Task.Run(() => DvdImageWriter.Write(request.WorkingDirectory, isoPath, cancellationToken), cancellationToken);
+
         return new AuthoringResult(
             Kind,
             AuthoringResultStatus.Succeeded,
             "External authoring bridge completed successfully.",
-            [projectXmlPath, Path.Combine(request.WorkingDirectory, "VIDEO_TS"), Path.Combine(request.WorkingDirectory, "tubeburn.iso")],
+            [projectXmlPath, Path.Combine(request.WorkingDirectory, "VIDEO_TS"), isoPath],
             plan.Commands);
     }
 

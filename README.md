@@ -15,7 +15,7 @@
 ## Features
 
 - **YouTube integration** — Paste URLs or playlist links; TubeBurn downloads videos, thumbnails, and channel artwork via yt-dlp
-- **Native DVD authoring** — Generates compliant DVD-Video structure (IFO, VOB, menus) entirely in C#. On macOS, `mkisofs` packages it into a burnable UDF ISO.
+- **Native DVD authoring** — Generates compliant DVD-Video structure (IFO, VOB, menus) entirely in C#. A built-in image writer packages it into a UDF 1.02 + ISO 9660 image; macOS uses `mkisofs` for this.
 - **Interactive menus** — Two-level menu system: Channel Select → Video Select, with pagination, button highlights, and subpicture overlays
 - **Hardware-compatible output** — Produces DVD-Video discs playable on standalone DVD players, not just software players
 - **SkiaSharp menu rendering** — Channel avatars, video thumbnails, banner backgrounds, configurable fonts
@@ -40,9 +40,9 @@ Optional:
 
 #### Windows
 
-Install `ffmpeg` and `yt-dlp`, make them available on `PATH`, or configure their paths in TubeBurn's Tool Paths panel. TubeBurn's Native author backend creates the DVD structure and ISO with Windows IMAPI2FS, and the **Native (IMAPI2)** burn backend writes it using Windows' built-in disc imaging APIs. No additional authoring or burning utility is required. ImgBurn is an optional fallback, enabled with `TB_ENABLE_IMGBURN_FALLBACK=1`.
+Install `ffmpeg` and `yt-dlp`, make them available on `PATH`, or configure their paths in TubeBurn's Tool Paths panel. TubeBurn's Native author backend creates the DVD structure and ISO itself, and the **Native (IMAPI2)** burn backend writes that ISO using Windows' built-in burning APIs. No additional authoring or burning utility is required. ImgBurn is an optional fallback, enabled with `TB_ENABLE_IMGBURN_FALLBACK=1`.
 
-The External author backend is also available when `dvdauthor` and `mkisofs` are installed and configured in the Tool Paths panel.
+The External author backend is also available when `dvdauthor` is installed and configured in the Tool Paths panel.
 
 #### macOS
 
@@ -52,12 +52,12 @@ Install the required media tools with Homebrew:
 brew install ffmpeg yt-dlp cdrtools
 ```
 
-`cdrtools` provides `mkisofs`, which TubeBurn uses to create the UDF ISO required for DVD burning. macOS provides `/usr/bin/drutil` for burning and verification; connect a compatible DVD writer and insert a writable disc. The optional External author backend additionally requires `dvdauthor` to be installed or configured in the Tool Paths panel.
+`cdrtools` provides `mkisofs`, which TubeBurn's Native author backend uses to create the UDF ISO required for DVD burning. macOS provides `/usr/bin/drutil` for burning and verification; connect a compatible DVD writer and insert a writable disc. The optional External author backend additionally requires `dvdauthor` to be installed or configured in the Tool Paths panel.
 
 Both authoring backends work on macOS:
 
 - **Native** creates TubeBurn's menus and DVD structure, then packages only `VIDEO_TS` and `AUDIO_TS` into an ISO with `mkisofs`.
-- **External (dvdauthor)** delegates DVD structure creation to `dvdauthor`, then packages the same DVD directories with `mkisofs`.
+- **External (dvdauthor)** delegates DVD structure creation to `dvdauthor`, then packages its `VIDEO_TS` with TubeBurn's own image writer.
 
 The Burn Backend is **Native (drutil)** on macOS. It burns `tubeburn.iso` at the selected speed, verifies it, and ejects the disc.
 

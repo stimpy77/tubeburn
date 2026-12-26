@@ -128,7 +128,7 @@ public sealed class AuthoringPipelineTests
     }
 
     [Fact]
-    public void ExternalBridge_plan_includes_author_toc_and_iso_steps()
+    public void ExternalBridge_plan_includes_author_and_toc_steps()
     {
         var parser = new DvdProjectParser();
         var bridge = new ExternalAuthoringBridge();
@@ -140,38 +140,26 @@ public sealed class AuthoringPipelineTests
                 8,
                 Path.GetTempPath(),
                 PreferExternalAuthoring: true,
-                ExternalAuthoringToolPath: Path.Combine(Path.GetTempPath(), "dvdauthor.exe"),
-                IsoBuilderToolPath: Path.Combine(Path.GetTempPath(), "mkisofs.exe")),
+                ExternalAuthoringToolPath: Path.Combine(Path.GetTempPath(), "dvdauthor.exe")),
         };
 
         File.WriteAllText(project.Settings.ExternalAuthoringToolPath!, string.Empty);
-        File.WriteAllText(project.Settings.IsoBuilderToolPath!, string.Empty);
 
         try
         {
             var workingDirectory = Path.Combine(Path.GetTempPath(), $"tubeburn-{Guid.NewGuid():N}");
             var plan = bridge.CreatePlan(new DvdBuildRequest(project, workingDirectory));
 
-            Assert.Equal(3, plan.Commands.Count);
+            Assert.Equal(2, plan.Commands.Count);
             Assert.Contains(plan.Commands, command => command.Description.Contains("VIDEO_TS", StringComparison.OrdinalIgnoreCase));
             Assert.Contains(plan.Commands, command => command.Description.Contains("table of contents", StringComparison.OrdinalIgnoreCase));
-            Assert.Contains(plan.Commands, command => command.Description.Contains("DVD image", StringComparison.OrdinalIgnoreCase));
             Assert.Contains(plan.Commands, command =>
                 command.Description.Contains("table of contents", StringComparison.OrdinalIgnoreCase) &&
                 command.Arguments.SequenceEqual(["-T", "-o", workingDirectory]));
-            Assert.Contains(plan.Commands, command =>
-                command.Description.Contains("DVD image", StringComparison.OrdinalIgnoreCase) &&
-                command.Arguments.SequenceEqual([
-                    "-udf", "-iso-level", "3", "-R", "-graft-points", "-o",
-                    Path.Combine(workingDirectory, "tubeburn.iso"),
-                    $"VIDEO_TS={Path.Combine(workingDirectory, "VIDEO_TS")}",
-                    $"AUDIO_TS={Path.Combine(workingDirectory, "AUDIO_TS")}",
-                ]));
         }
         finally
         {
             File.Delete(project.Settings.ExternalAuthoringToolPath!);
-            File.Delete(project.Settings.IsoBuilderToolPath!);
         }
     }
 

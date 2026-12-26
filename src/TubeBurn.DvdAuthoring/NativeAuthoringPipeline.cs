@@ -1,7 +1,5 @@
 using System.Diagnostics;
 using System.Text.Json;
-using System.Runtime.InteropServices;
-using System.Runtime.InteropServices.ComTypes;
 using TubeBurn.Domain;
 
 namespace TubeBurn.DvdAuthoring;
@@ -441,30 +439,22 @@ public sealed class NativeAuthoringPipeline : IDvdAuthoringBackend
     /// </summary>
     private static async Task<string?> BuildIsoAsync(string dvdRootDirectory, string isoPath, CancellationToken cancellationToken)
     {
-        if (OperatingSystem.IsWindows())
+        // An image of an earlier build must not survive, since burning uses whatever is there.
+        // If it cannot be deleted, let the build fail.
+        File.Delete(isoPath);
+
+        try
         {
-            try
-            {
-                var isoBuilt = await RunStaAsync(() => TryBuildIsoWithImapi(dvdRootDirectory, isoPath, cancellationToken), cancellationToken);
-                if (isoBuilt)
-                    return null;
+            if (OperatingSystem.IsMacOS())
+                return await BuildIsoWithMkisofsAsync(dvdRootDirectory, isoPath, cancellationToken);
 
-                return "IMAPI2FS returned false (MsftFileSystemImage may be unavailable or VIDEO_TS is missing).";
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                return $"IMAPI2FS ISO creation failed: {ex.GetType().Name}: {ex.Message}";
-            }
+            await Task.Run(() => DvdImageWriter.Write(dvdRootDirectory, isoPath, cancellationToken), cancellationToken);
+            return null;
         }
-
-        if (OperatingSystem.IsMacOS())
-            return await BuildIsoWithMkisofsAsync(dvdRootDirectory, isoPath, cancellationToken);
-
-        return "ISO creation requires IMAPI2FS on Windows or mkisofs on macOS.";
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return $"ISO creation failed: {ex.GetType().Name}: {ex.Message}";
+        }
     }
 
     private static async Task<string?> BuildIsoWithMkisofsAsync(
@@ -543,119 +533,5 @@ public sealed class NativeAuthoringPipeline : IDvdAuthoringBackend
             if (Directory.Exists(stagingDirectory))
                 Directory.Delete(stagingDirectory, recursive: true); // removes the links, not their targets
         }
-    }
-
-    private static bool TryBuildIsoWithImapi(string workingDirectory, string isoPath, CancellationToken cancellationToken)
-    {
-        var imageType = Type.GetTypeFromProgID("IMAPI2FS.MsftFileSystemImage");
-        if (imageType is null)
-            return false;
-
-        var videoTsPath = Path.Combine(workingDirectory, "VIDEO_TS");
-        if (!Directory.Exists(videoTsPath))
-            return false;
-
-        object? comImage = null;
-        object? comResult = null;
-        try
-        {
-            dynamic image = Activator.CreateInstance(imageType)
-                ?? throw new InvalidOperationException("Failed to create IMAPI2FS image instance.");
-            comImage = image;
-            image.FileSystemsToCreate = 5; // ISO9660 + UDF bridge for DVD-Video compatibility
-            try { image.UDFRevision = 0x102; } catch { /* best-effort UDF 1.02 */ }
-            image.VolumeName = "DVD_VIDEO";
-            // Default FreeMediaBlocks is too small for DVD content. Set to DVD-9 capacity
-            // (~8.5 GB / 2048 bytes per sector) so the image builder doesn't reject large VOBs.
-            try { image.FreeMediaBlocks = 4_200_000; } catch { /* best-effort */ }
-
-            // Explicit DVD-Video directory layout — only VIDEO_TS and AUDIO_TS.
-            // AddTree with includeBaseDirectory=true creates the named subdirectory.
-            dynamic root = image.Root;
-            root.AddTree(videoTsPath, true);
-            root.AddDirectory("AUDIO_TS");
-
-            dynamic result = image.CreateResultImage();
-            comResult = result;
-
-            // COM interop may not satisfy 'is IStream' — cast explicitly.
-            var stream = (IStream)result.ImageStream;
-            CopyComStreamToFile(stream, isoPath, cancellationToken);
-            return true;
-        }
-        finally
-        {
-            if (comResult is not null)
-                try { Marshal.ReleaseComObject(comResult); } catch { }
-            if (comImage is not null)
-                try { Marshal.ReleaseComObject(comImage); } catch { }
-        }
-    }
-
-    private static void CopyComStreamToFile(IStream stream, string outputPath, CancellationToken cancellationToken)
-    {
-        var tempPath = outputPath + ".tmp";
-        var buffer = new byte[64 * 1024];
-        var bytesReadPtr = IntPtr.Zero;
-
-        try
-        {
-            bytesReadPtr = Marshal.AllocCoTaskMem(sizeof(int));
-
-            using (var file = File.Create(tempPath))
-            {
-                while (true)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    stream.Read(buffer, buffer.Length, bytesReadPtr);
-                    var bytesRead = Marshal.ReadInt32(bytesReadPtr);
-                    if (bytesRead <= 0)
-                        break;
-
-                    file.Write(buffer, 0, bytesRead);
-                }
-            }
-
-            File.Move(tempPath, outputPath, overwrite: true);
-        }
-        catch
-        {
-            try { File.Delete(tempPath); } catch { }
-            throw;
-        }
-        finally
-        {
-            if (bytesReadPtr != IntPtr.Zero)
-                Marshal.FreeCoTaskMem(bytesReadPtr);
-        }
-    }
-
-    private static Task<T> RunStaAsync<T>(Func<T> action, CancellationToken cancellationToken)
-    {
-        var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        var thread = new Thread(() =>
-        {
-            try
-            {
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    tcs.TrySetCanceled(cancellationToken);
-                    return;
-                }
-
-                var result = action();
-                tcs.TrySetResult(result);
-            }
-            catch (Exception ex)
-            {
-                tcs.TrySetException(ex);
-            }
-        });
-
-        thread.IsBackground = true;
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        return tcs.Task;
     }
 }

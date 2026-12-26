@@ -98,7 +98,7 @@ The user provides one or more YouTube URLs. TubeBurn groups them by channel, dow
   - VOBU address maps (VTS_VOBU_ADMAP)
   - Navigation packets (NV_PCK) in each VOB
 - Native authoring engine (`NativeAuthoringPipeline`) generates all structures in C#
-- External authoring bridge (`ExternalAuthoringBridge`) available as fallback via dvdauthor + mkisofs
+- External authoring bridge (`ExternalAuthoringBridge`) available as fallback via dvdauthor
 
 ### Disc Capacity Validation
 - **Pre-build check** (warning only): Estimates total size before build starts. If over capacity, logs a warning and shows an activity message but does NOT block the build. Estimation is inherently approximate due to VBR.
@@ -120,7 +120,7 @@ The user provides one or more YouTube URLs. TubeBurn groups them by channel, dow
 
 ### Burn Phase
 - Detect available DVD burners
-- Write VIDEO_TS structure to disc as UDF 1.02 + ISO9660 bridge filesystem
+- Write the authored image (UDF 1.02 + ISO9660 bridge filesystem) to disc
 - Backend selection by platform:
   - Windows: native IMAPI2 (primary); ImgBurn CLI fallback (opt-in via `TB_ENABLE_IMGBURN_FALLBACK=1`)
   - Linux: growisofs
@@ -321,7 +321,7 @@ tubeburn/
       MediaPipelineService.cs        — yt-dlp download + ffmpeg transcode with progress
       TranscodeManifest.cs           — JSON manifest for transcode cache invalidation
       DiscBurnService.cs             — IMAPI2 (Windows) / growisofs (Linux) burning
-      ExternalAuthoringBridge.cs     — fallback authoring via dvdauthor + mkisofs
+      ExternalAuthoringBridge.cs     — fallback authoring via dvdauthor
       ToolDiscoveryService.cs        — scans for all external tools
       ExternalToolPathResolver.cs    — configured path → OS defaults → PATH lookup
       ProjectFileService.cs          — project JSON save/load
@@ -403,7 +403,7 @@ Key specs the authoring engine must implement:
 - **PGC**: Program Chain. Defines playback sequence: pre-commands, cell list, post-commands. Menus and titles are both PGCs but live in separate domains.
 - **Subpicture**: Bitmap overlays for button highlights. RLE-compressed, 4-color palette. Defines button coordinates and auto-action/select/activate color schemes.
 - **DVD VM Commands**: 8-byte bytecode instructions for navigation (jump, link, set GPRM/SPRM registers). Used in PGC pre/post commands and button commands.
-- **UDF 1.02**: The filesystem. Must be UDF 1.02 (not newer) for player compatibility. ISO9660 bridge for additional compatibility. Currently generated via IMAPI2 COM on Windows.
+- **UDF 1.02**: The filesystem. Must be UDF 1.02 (not newer) for player compatibility. ISO9660 bridge for additional compatibility. Files must be stored in the order IFO, VOBs, BUP for each title set, because the IFOs hold sector addresses. `DvdImageWriter` does this on Windows and for dvdauthor output; macOS native builds use `mkisofs -dvd-video`. IMAPI2FS cannot be used: it reorders files.
 
 ## dvdauthor Porting Strategy
 
@@ -440,7 +440,7 @@ Key specs the authoring engine must implement:
 | **yt-dlp** | Video/metadata download | PATH or configured |
 | **ffmpeg** | Transcode to MPEG-2 | PATH or configured |
 | **dvdauthor** | External authoring fallback | PATH or configured |
-| **mkisofs** | ISO creation (external bridge) | PATH or configured |
+| **mkisofs** | ISO creation (macOS native backend) | PATH or configured |
 | **growisofs** | Linux disc burning | PATH or configured |
 | **ImgBurn** | Windows burn fallback (opt-in) | `C:\Program Files (x86)\ImgBurn\ImgBurn.exe` |
 | **vlc** | Test output playback | `C:\Program Files\VideoLAN\VLC\vlc.exe` or PATH |
@@ -492,7 +492,7 @@ Tool discovery: `ExternalToolPathResolver` checks configured path → OS default
 ### Phase 5 — Native authoring parity
 1. Native authoring as default backend (external bridge for debugging only)
 2. Full parity with `reference/dvdauthor` on golden sample projects
-3. Replace IMAPI2 ISO builder with mkisofs/genisoimage using `-dvd-video` flag (ensures correct file ordering and contiguity required by DVD-Video spec; IMAPI2FS sorts alphabetically which breaks VOB sector layout)
+3. Replace IMAPI2 ISO builder with one that keeps the file order required by the DVD-Video spec — done (`DvdImageWriter`)
 
 ## Acceptance Criteria (MVP Phase 1)
 

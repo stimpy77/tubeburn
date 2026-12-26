@@ -1,7 +1,9 @@
 using TubeBurn.Domain;
 using System.Collections;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
 using System.Runtime.Versioning;
+using TubeBurn.DvdAuthoring;
 
 namespace TubeBurn.Infrastructure;
 
@@ -68,13 +70,25 @@ public sealed class DiscBurnService
                 "1",
                 StringComparison.Ordinal);
 
+            if (!File.Exists(isoPath))
+            {
+                try
+                {
+                    await Task.Run(() => DvdImageWriter.Write(workingDirectory, isoPath, cancellationToken), cancellationToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    return new DiscBurnResult(DiscBurnOutcome.Failed, $"Could not create the disc image to burn: {ex.Message}");
+                }
+            }
+
             string? nativeFailureSummary = null;
 
             if (!preferImgBurn)
             {
                 // Try once, and if it fails with a "not ready" style error, wait 10s
                 // and auto-retry once before surfacing the failure to the user.
-                var nativeBurnAttempt = await TryBurnWithImapiAsync(videoTsPath, preferredDevice, requestedSpeed, cancellationToken);
+                var nativeBurnAttempt = await TryBurnWithImapiAsync(isoPath, preferredDevice, requestedSpeed, cancellationToken);
                 if (nativeBurnAttempt.Outcome == DiscBurnOutcome.Succeeded)
                 {
                     return nativeBurnAttempt;
@@ -83,7 +97,7 @@ public sealed class DiscBurnService
                 // Auto-retry once after a short delay — the drive often just needs
                 // a moment to settle after initial disc insertion.
                 await Task.Delay(TimeSpan.FromSeconds(10), cancellationToken);
-                var retryAttempt = await TryBurnWithImapiAsync(videoTsPath, preferredDevice, requestedSpeed, cancellationToken);
+                var retryAttempt = await TryBurnWithImapiAsync(isoPath, preferredDevice, requestedSpeed, cancellationToken);
                 if (retryAttempt.Outcome == DiscBurnOutcome.Succeeded)
                 {
                     return retryAttempt;
@@ -108,14 +122,6 @@ public sealed class DiscBurnService
                 return new DiscBurnResult(
                     DiscBurnOutcome.Failed,
                     $"{imgBurnContext} unavailable: {imgBurnResolution.Message}",
-                    "ImgBurn /MODE WRITE /SRC <iso> /SPEED <Nx> /START");
-            }
-
-            if (!File.Exists(isoPath))
-            {
-                return new DiscBurnResult(
-                    DiscBurnOutcome.Failed,
-                    $"{imgBurnContext} unavailable: no ISO exists.",
                     "ImgBurn /MODE WRITE /SRC <iso> /SPEED <Nx> /START");
             }
 
@@ -223,20 +229,21 @@ public sealed class DiscBurnService
             linuxPreview);
     }
 
-    [SupportedOSPlatform("windows")]
-    private static DiscBurnResult TryBurnWithImapi(string videoTsPath, string? preferredDevice, int writeSpeed)
-    {
-        if (!Directory.Exists(videoTsPath))
-        {
-            return new DiscBurnResult(DiscBurnOutcome.Failed, "VIDEO_TS directory is missing for native burn attempt.");
-        }
+    private const uint StgmShareDenyWrite = 0x20; // combined with STGM_READ, which is 0
 
+    [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
+    private static extern int SHCreateStreamOnFileEx(
+        string path, uint mode, uint attributes, [MarshalAs(UnmanagedType.Bool)] bool create,
+        IntPtr template, out IStream stream);
+
+    [SupportedOSPlatform("windows")]
+    private static DiscBurnResult TryBurnWithImapi(string isoPath, string? preferredDevice, int writeSpeed, CancellationToken cancellationToken)
+    {
             var discMasterType = Type.GetTypeFromProgID("IMAPI2.MsftDiscMaster2");
             var recorderType = Type.GetTypeFromProgID("IMAPI2.MsftDiscRecorder2");
-            var fsImageType = Type.GetTypeFromProgID("IMAPI2FS.MsftFileSystemImage");
             var dataWriterType = Type.GetTypeFromProgID("IMAPI2.MsftDiscFormat2Data");
 
-            if (discMasterType is null || recorderType is null || fsImageType is null || dataWriterType is null)
+            if (discMasterType is null || recorderType is null || dataWriterType is null)
             {
                 return new DiscBurnResult(DiscBurnOutcome.Failed, "IMAPI2 components are unavailable on this system.");
             }
@@ -324,28 +331,14 @@ public sealed class DiscBurnService
             try { recorder.AcquireExclusiveAccess(false, "TubeBurn"); exclusiveAccess = true; } catch { /* best-effort */ }
 
             object? comDataWriter = null;
-            object? comImageResult = null;
-            object? comFsImage = null;
+            IStream? image = null;
+            var writing = false;
             try
             {
-                dynamic fsImage = Activator.CreateInstance(fsImageType)
-                    ?? throw new InvalidOperationException("Failed to initialize IMAPI2 file system image.");
-                comFsImage = fsImage;
-                fsImage.ChooseImageDefaults(recorder);
-                fsImage.FileSystemsToCreate = 5; // ISO9660 + UDF bridge for broader Video-DVD compatibility.
-                // DVD-Video spec mandates UDF 1.02.  IMAPI2 defaults to a newer UDF
-                // revision that libdvdread/VLC and many standalone players reject.
-                try { fsImage.UDFRevision = 0x102; } catch { /* best-effort */ }
-                fsImage.VolumeName = "DVD_VIDEO";
-                dynamic root = fsImage.Root;
-                // Explicit /VIDEO_TS and /AUDIO_TS layout for DVD-Video compliance.
-                // AddDirectory is void in IMAPI2 COM, so index into root to get the node.
-                root.AddDirectory("VIDEO_TS");
-                root.AddDirectory("AUDIO_TS");
-                dynamic videoTsNode = root["VIDEO_TS"];
-                videoTsNode.AddTree(videoTsPath, false);
-                dynamic imageResult = fsImage.CreateResultImage();
-                comImageResult = imageResult;
+                // Burn the finished image as is. Letting IMAPI build one from VIDEO_TS would reorder
+                // the files, and the DVD's sector addresses would then point to the wrong places.
+                Marshal.ThrowExceptionForHR(SHCreateStreamOnFileEx(
+                    isoPath, StgmShareDenyWrite, 0, false, IntPtr.Zero, out image));
 
                 dynamic dataWriter = Activator.CreateInstance(dataWriterType)
                     ?? throw new InvalidOperationException("Failed to initialize IMAPI2 data writer.");
@@ -365,7 +358,11 @@ public sealed class DiscBurnService
                     return new DiscBurnResult(DiscBurnOutcome.Failed, mediaSupport);
                 }
                 TrySetImapiWriteSpeed(dataWriter, writeSpeed);
-                dataWriter.Write(imageResult.ImageStream);
+
+                // Last chance to stop: interrupting a write ruins the disc.
+                cancellationToken.ThrowIfCancellationRequested();
+                writing = true;
+                dataWriter.Write(image);
 
                 var selectedDeviceLabel = string.IsNullOrWhiteSpace(selectedDevicePath) ? "auto-selected drive" : selectedDevicePath;
                 return new DiscBurnResult(
@@ -373,13 +370,23 @@ public sealed class DiscBurnService
                     $"Disc burn completed through Windows IMAPI2 native path at {writeSpeed}x ({selectedDeviceLabel}).",
                     $"IMAPI2 native burn {writeSpeed}x ({selectedDeviceLabel})");
             }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
             catch (COMException comEx)
             {
+                // IMAPI's data writer refused the job (disc not blank, image too large, ...),
+                // so nothing was written.
+                if ((comEx.ErrorCode & 0xFFFFFF00) == 0xC0AA0400)
+                    writing = false;
+
                 // USB DVD drives commonly do a bus reset during finalization (lead-out /
                 // session close), which IMAPI surfaces as a COMException even though the
                 // burn completed successfully.  Wait for the drive to settle and check
                 // if the disc is actually readable before declaring failure.
-                var verifyResult = VerifyDiscAfterError(recorder);
+                // Without a write, a readable disc is only one that was already in the drive.
+                var verifyResult = writing ? VerifyDiscAfterError(recorder) : null;
                 if (verifyResult is not null)
                     return verifyResult;
 
@@ -387,7 +394,8 @@ public sealed class DiscBurnService
             }
             catch (Exception ex)
             {
-                var verifyResult = VerifyDiscAfterError(recorder);
+                // Without a write, a readable disc is only one that was already in the drive.
+                var verifyResult = writing ? VerifyDiscAfterError(recorder) : null;
                 if (verifyResult is not null)
                     return verifyResult;
 
@@ -399,10 +407,8 @@ public sealed class DiscBurnService
                 // applications (VLC, Explorer) can access the disc immediately.
                 if (comDataWriter is not null)
                     try { Marshal.ReleaseComObject(comDataWriter); } catch { }
-                if (comImageResult is not null)
-                    try { Marshal.ReleaseComObject(comImageResult); } catch { }
-                if (comFsImage is not null)
-                    try { Marshal.ReleaseComObject(comFsImage); } catch { }
+                if (image is not null)
+                    try { Marshal.ReleaseComObject(image); } catch { }
                 if (exclusiveAccess)
                     try { recorder.ReleaseExclusiveAccess(); } catch { }
                 if (mcnDisabled)
@@ -412,7 +418,7 @@ public sealed class DiscBurnService
     }
 
     [SupportedOSPlatform("windows")]
-    private static Task<DiscBurnResult> TryBurnWithImapiAsync(string videoTsPath, string? preferredDevice, int writeSpeed, CancellationToken cancellationToken)
+    private static Task<DiscBurnResult> TryBurnWithImapiAsync(string isoPath, string? preferredDevice, int writeSpeed, CancellationToken cancellationToken)
     {
         var tcs = new TaskCompletionSource<DiscBurnResult>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -426,7 +432,7 @@ public sealed class DiscBurnService
                     return;
                 }
 
-                var result = TryBurnWithImapi(videoTsPath, preferredDevice, writeSpeed);
+                var result = TryBurnWithImapi(isoPath, preferredDevice, writeSpeed, cancellationToken);
                 tcs.TrySetResult(result);
             }
             catch (Exception ex)

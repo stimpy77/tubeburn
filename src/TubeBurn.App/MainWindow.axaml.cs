@@ -498,7 +498,7 @@ public partial class MainWindow : Window
             AppLog.Info("Authoring started.");
 
             var canRunExternalAuthoring = toolStatuses
-                .Where(tool => tool.ToolName is "dvdauthor" or "mkisofs")
+                .Where(tool => tool.ToolName is "dvdauthor")
                 .All(tool => tool.IsAvailable);
             if (project.Settings.PreferExternalAuthoring && !canRunExternalAuthoring)
             {
@@ -853,7 +853,7 @@ public partial class MainWindow : Window
             AppLog.Info("Authoring started.");
 
             var canRunExternal = toolStatuses
-                .Where(tool => tool.ToolName is "dvdauthor" or "mkisofs")
+                .Where(tool => tool.ToolName is "dvdauthor")
                 .All(tool => tool.IsAvailable);
             if (project.Settings.PreferExternalAuthoring && !canRunExternal)
             {

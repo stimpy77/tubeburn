@@ -72,7 +72,7 @@ Menu rendering: SkiaSharp in Infrastructure generates PNG backgrounds → ffmpeg
 
 `ExternalToolPathResolver` checks: configured path → OS default locations → system PATH. Tools: yt-dlp, ffmpeg, dvdauthor (fallback), mkisofs, growisofs, ImgBurn (Windows opt-in), VLC.
 
-`ExternalAuthoringBridge` provides a fallback authoring path via dvdauthor + mkisofs for A/B validation against the native engine.
+`ExternalAuthoringBridge` provides a fallback authoring path via dvdauthor for A/B validation against the native engine.
 
 ## Debugging DVD Menus with VLC Screenshots
 
