@@ -7,6 +7,8 @@ namespace TubeBurn.App;
 
 public partial class App : Application
 {
+    private AboutWindow? _aboutWindow;
+
     public override void Initialize()
     {
         AvaloniaXamlLoader.Load(this);
@@ -25,5 +27,21 @@ public partial class App : Application
         }
 
         base.OnFrameworkInitializationCompleted();
+    }
+
+    private void OnAboutClick(object? sender, EventArgs e)
+    {
+        if (_aboutWindow is not null)
+        {
+            _aboutWindow.Activate();
+            return;
+        }
+
+        if (ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime { MainWindow: { IsVisible: true } owner })
+            return;
+
+        _aboutWindow = new AboutWindow();
+        _aboutWindow.Closed += (_, _) => _aboutWindow = null;
+        _aboutWindow.Show(owner);
     }
 }

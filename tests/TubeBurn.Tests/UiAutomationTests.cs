@@ -12,6 +12,20 @@ namespace TubeBurn.Tests;
 public sealed class UiAutomationTests
 {
     [AvaloniaFact]
+    public void AboutWindow_shows_version_and_closes()
+    {
+        var about = new AboutWindow();
+        var closed = false;
+        about.Closed += (_, _) => closed = true;
+        about.Show();
+
+        Assert.Matches(@"^Version \d+\.\d+\.\d+$", about.FindControl<TextBlock>("VersionText")!.Text);
+
+        about.FindControl<Button>("CloseButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.True(closed);
+    }
+
+    [AvaloniaFact]
     public void AddToQueue_and_ClearQueue_buttons_drive_queue_plumbing()
     {
         var window = CreateWindow();

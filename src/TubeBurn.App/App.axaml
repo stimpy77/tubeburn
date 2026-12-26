@@ -4,6 +4,13 @@
              Name="TubeBurn"
              RequestedThemeVariant="Dark">
 
+    <!-- macOS application menu; replaces Avalonia's default "About Avalonia" item. -->
+    <NativeMenu.Menu>
+        <NativeMenu>
+            <NativeMenuItem Header="About TubeBurn" Click="OnAboutClick" />
+        </NativeMenu>
+    </NativeMenu.Menu>
+
     <Application.Styles>
         <FluentTheme />
     </Application.Styles>

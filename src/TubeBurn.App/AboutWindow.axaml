@@ -1,0 +1,27 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="TubeBurn.App.AboutWindow"
+        Title="About TubeBurn"
+        Width="380"
+        SizeToContent="Height"
+        CanResize="False"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner"
+        Background="#0B1020">
+    <StackPanel Margin="28,24" Spacing="8">
+        <Image Source="avares://TubeBurn.App/Assets/logo-256.png"
+               Width="144" Height="144"
+               AutomationProperties.Name="TubeBurn logo" />
+        <TextBlock x:Name="VersionText" Foreground="#A9B4D0" HorizontalAlignment="Center" />
+        <TextBlock Text="Burns YouTube videos to DVD, with menus."
+                   Foreground="White" TextWrapping="Wrap" TextAlignment="Center" Margin="0,8,0,0" />
+        <TextBlock Text="Copyright © 2025 Jonathan M Davis&#10;Released under the MIT License"
+                   Foreground="#A9B4D0" FontSize="12" TextAlignment="Center" Margin="0,4,0,0" />
+        <HyperlinkButton Content="github.com/stimpy77/tubeburn"
+                         NavigateUri="https://github.com/stimpy77/tubeburn"
+                         HorizontalAlignment="Center" />
+        <Button x:Name="CloseButton" Content="Close" Click="OnCloseClick"
+                IsDefault="True" IsCancel="True"
+                HorizontalAlignment="Center" MinWidth="96" HorizontalContentAlignment="Center" />
+    </StackPanel>
+</Window>
