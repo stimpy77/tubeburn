@@ -26,6 +26,7 @@ TB_RUN_DESKTOP_UI_TESTS=1 dotnet test tests/TubeBurn.DesktopUiTests
 - `src/TubeBurn.App` — Avalonia UI desktop app (WinExe)
 - `src/TubeBurn.Domain` — Domain models, zero external dependencies
 - `src/TubeBurn.DvdAuthoring` — Native DVD authoring engine (IFO, VOB, menus, SPU), zero external dependencies
+- `src/TubeBurn.BlurayAuthoring` — Native Blu-ray (BDMV) authoring: menus, playlists, UDF 2.50 image
 - `src/TubeBurn.Infrastructure` — External tool wrappers (ffmpeg, yt-dlp, SkiaSharp rendering, disc burning)
 - `tests/TubeBurn.Tests` — xUnit integration + unit tests with real MPEG-PS fixtures
 - `tests/TubeBurn.DesktopUiTests` — FlaUI desktop automation (Windows, opt-in)
@@ -36,11 +37,10 @@ TB_RUN_DESKTOP_UI_TESTS=1 dotnet test tests/TubeBurn.DesktopUiTests
 ### Dependency Flow
 
 ```
-App → Infrastructure → DvdAuthoring → Domain
-                    ↘ Domain
+App → Infrastructure → BlurayAuthoring → DvdAuthoring → Domain
 ```
 
-**Domain** and **DvdAuthoring** have no external NuGet dependencies — this is intentional for testability and portability. All external tool interaction (ffmpeg, yt-dlp, SkiaSharp) lives in Infrastructure.
+**Domain**, **DvdAuthoring** and **BlurayAuthoring** have no external NuGet dependencies — this is intentional for testability and portability. All external tool interaction (ffmpeg, yt-dlp, SkiaSharp) lives in Infrastructure.
 
 ### DVD Authoring Pipeline
 
@@ -62,6 +62,17 @@ The authoring engine supports two title topologies selected by configuration:
 - **Multi-chapter** (default with menus + nextChapter=PlayNextVideo): 1 title per VTS with N chapters/cells. `>>|` advances chapters; cell commands handle end-of-video. Menu buttons use `JumpVtsPtt`.
 - **Multi-title** (legacy/no menus): N titles per VTS, 1 chapter each. Menu buttons use `JumpVtsTt`.
 
+### Blu-ray
+
+`BlurayAuthoringBackend` builds discs with the same two menu levels, laid out by the same `MenuHighlightPlanner`:
+
+- `BlurayClipEncoder`: ffmpeg encodes H.264 + AC3, tsMuxeR makes `.m2ts` + `.clpi` clips. All clips on a disc share one picture format: 1080p24 if every video is ~24 fps, otherwise 1080i60 (NTSC) or 1080i50 (PAL).
+- `BlurayDiscBuilder`: one title and playlist per channel, one chapter per video, so next/previous always move between videos. "Gate" clips with a self-pressing invisible button return to the menu.
+- `GraphicsMultiplexer` adds the interactive graphics (button outlines) to clips, since tsMuxeR cannot.
+- `BlurayImageWriter`: UDF 2.50 image.
+
+Test an image with VLC: `bluray:///path/to/tubeburn.iso`. BDMV data is big-endian, UDF little-endian.
+
 ### Menu System
 
 Two-level interactive menus: Channel Select (VMGM, Level 1) → Video Select (VTSM, Level 2). Single-channel projects skip Level 1 via `FP_PGC → JumpSS VTSM ROOT`. Each YouTube channel maps to its own VTS.
@@ -70,7 +81,7 @@ Menu rendering: SkiaSharp in Infrastructure generates PNG backgrounds → ffmpeg
 
 ### External Tool Integration
 
-`ExternalToolPathResolver` checks: configured path → OS default locations → system PATH. Tools: yt-dlp, ffmpeg, dvdauthor (fallback), mkisofs, growisofs, ImgBurn (Windows opt-in), VLC.
+`ExternalToolPathResolver` checks: configured path → OS default locations → system PATH. Tools: yt-dlp, ffmpeg, tsMuxeR (Blu-ray only; also looked for in the app data folder `TubeBurn/tools`), dvdauthor (fallback), mkisofs, growisofs, ImgBurn (Windows opt-in), VLC.
 
 `ExternalAuthoringBridge` provides a fallback authoring path via dvdauthor for A/B validation against the native engine.
 

@@ -12,6 +12,30 @@ public enum DiscMediaKind
 {
     Dvd5,
     Dvd9,
+    Bd25,
+}
+
+public static class DiscMedia
+{
+    extension(DiscMediaKind kind)
+    {
+        public bool IsBluray => kind == DiscMediaKind.Bd25;
+
+        public string DisplayName => kind switch
+        {
+            DiscMediaKind.Dvd9 => "DVD-9",
+            DiscMediaKind.Bd25 => "Blu-ray 25 GB",
+            _ => "DVD-5",
+        };
+
+        /// <summary>Room for videos. A single-layer Blu-ray holds 25,025,314,816 bytes, some of it for menus.</summary>
+        public long CapacityBytes => kind switch
+        {
+            DiscMediaKind.Dvd9 => 8_540_000_000,
+            DiscMediaKind.Bd25 => 24_900_000_000,
+            _ => 4_700_000_000,
+        };
+    }
 }
 
 public enum DvdAspectRatio
@@ -64,7 +88,8 @@ public sealed record ProjectSettings(
     bool NormalizeVignette = true,
     bool ForceWidescreen = false,
     BurnBackendKind PreferredBurnBackend = BurnBackendKind.Imapi2,
-    PlaylistHandling PlaylistHandling = PlaylistHandling.GroupAsChannel);
+    PlaylistHandling PlaylistHandling = PlaylistHandling.GroupAsChannel,
+    string? TsMuxerToolPath = null);
 
 public sealed record VideoSource(
     string Url,

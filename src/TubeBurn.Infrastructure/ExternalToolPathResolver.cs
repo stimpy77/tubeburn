@@ -7,6 +7,10 @@ public sealed record ToolResolutionResult(
 
 public static class ExternalToolPathResolver
 {
+    /// <summary>A folder for tools that have no installer, such as tsMuxeR.</summary>
+    public static string ToolsDirectory { get; } = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TubeBurn", "tools");
+
     public static ToolResolutionResult Resolve(string toolName, string? configuredPath)
     {
         if (!string.IsNullOrWhiteSpace(configuredPath))
@@ -19,7 +23,7 @@ public static class ExternalToolPathResolver
             return new ToolResolutionResult(false, null, $"Configured path was not found: {configuredPath}");
         }
 
-        foreach (var candidate in GetDefaultLocations(toolName))
+        foreach (var candidate in GetDefaultLocations(toolName).Concat(GetCandidateFileNames(toolName).Select(name => Path.Combine(ToolsDirectory, name))))
         {
             if (File.Exists(candidate))
             {

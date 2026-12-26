@@ -396,8 +396,8 @@ public partial class MainWindow : Window
 
         var project = ViewModel.BuildProject();
         var estimatedBytes = project.Channels.SelectMany(channel => channel.Videos).Sum(video => video.EstimatedSizeBytes);
-        var capacityBytes = project.Settings.MediaKind == DiscMediaKind.Dvd9 ? 8_540_000_000L : 4_700_000_000L;
-        var discLabel = project.Settings.MediaKind == DiscMediaKind.Dvd9 ? "DVD-9" : "DVD-5";
+        var capacityBytes = project.Settings.MediaKind.CapacityBytes;
+        var discLabel = project.Settings.MediaKind.DisplayName;
         if (estimatedBytes > capacityBytes)
         {
             // Pre-build estimate may be inaccurate — warn but don't block.
@@ -819,8 +819,8 @@ public partial class MainWindow : Window
             // Re-check disc capacity with actual file sizes
             ViewModel.RefreshEstimatedSizesFromDisk();
             project = ViewModel.BuildProject();
-            var capacityBytes = project.Settings.MediaKind == DiscMediaKind.Dvd9 ? 8_540_000_000L : 4_700_000_000L;
-            var discLabel = project.Settings.MediaKind == DiscMediaKind.Dvd9 ? "DVD-9" : "DVD-5";
+            var capacityBytes = project.Settings.MediaKind.CapacityBytes;
+            var discLabel = project.Settings.MediaKind.DisplayName;
             var actualBytes = project.Channels.SelectMany(ch => ch.Videos).Sum(v => v.EstimatedSizeBytes);
             if (actualBytes > capacityBytes)
             {
@@ -915,10 +915,13 @@ public partial class MainWindow : Window
 
         try
         {
-            var dvdUri = $"dvd:///{workingDir.Replace('\\', '/')}";
-            Process.Start(new ProcessStartInfo(vlcTool.ResolvedPath, dvdUri) { UseShellExecute = false });
-            ViewModel.AddRecentActivity($"Launched VLC: {dvdUri}");
-            AppLog.Info($"Test output launched: {vlcTool.ResolvedPath} {dvdUri}");
+            // A Blu-ray exists only as an image; a DVD also as a folder.
+            var isoPath = Path.Combine(workingDir, "tubeburn.iso");
+            var isBluray = File.Exists(isoPath) && !Directory.Exists(Path.Combine(workingDir, "VIDEO_TS"));
+            var discUri = isBluray ? "bluray" + new Uri(isoPath).AbsoluteUri["file".Length..] : $"dvd:///{workingDir.Replace('\\', '/')}";
+            Process.Start(new ProcessStartInfo(vlcTool.ResolvedPath, [discUri]) { UseShellExecute = false });
+            ViewModel.AddRecentActivity($"Launched VLC: {discUri}");
+            AppLog.Info($"Test output launched: {vlcTool.ResolvedPath} {discUri}");
         }
         catch (Exception ex)
         {

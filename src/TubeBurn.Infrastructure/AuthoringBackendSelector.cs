@@ -11,6 +11,9 @@ public sealed class AuthoringBackendSelector
     {
         ArgumentNullException.ThrowIfNull(settings);
 
+        if (settings.MediaKind.IsBluray)
+            return new BlurayAuthoringBackend();
+
         if (settings.PreferExternalAuthoring)
             return _externalBridge;
 

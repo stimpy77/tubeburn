@@ -33,9 +33,10 @@ public sealed class MacDiscBurnTests
             var result = await service.BurnAsync(workingDirectory, settings, CancellationToken.None);
 
             Assert.Equal(DiscBurnOutcome.Succeeded, result.Outcome);
-            var call = Assert.Single(calls);
-            Assert.Equal("/usr/bin/drutil", call.Executable);
-            Assert.Equal(["burn", "-speed", "4", "-verify", "-eject", isoPath], call.Arguments);
+            Assert.All(calls, call => Assert.Equal("/usr/bin/drutil", call.Executable));
+            Assert.Equal(2, calls.Count);
+            Assert.Equal(["status"], calls[0].Arguments);
+            Assert.Equal(["burn", "-speed", "4", "-verify", "-eject", isoPath], calls[1].Arguments);
         }
         finally
         {
@@ -111,7 +112,8 @@ public sealed class MacDiscBurnTests
             CancellationToken cancellationToken)
         {
             calls.Add((executablePath, arguments));
-            return Task.FromResult(new ExternalToolRunResult(0, string.Empty, string.Empty));
+            return Task.FromResult(new ExternalToolRunResult(
+                0, arguments[0] == "status" ? " Type: DVD-R   Name: /dev/disk4\n Writability: appendable, blank\n" : string.Empty, string.Empty));
         }
     }
 }

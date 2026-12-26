@@ -3,6 +3,7 @@ using System.Collections;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Runtime.Versioning;
+using System.Text.RegularExpressions;
 using TubeBurn.DvdAuthoring;
 
 namespace TubeBurn.Infrastructure;
@@ -88,7 +89,7 @@ public sealed class DiscBurnService
             {
                 // Try once, and if it fails with a "not ready" style error, wait 10s
                 // and auto-retry once before surfacing the failure to the user.
-                var nativeBurnAttempt = await TryBurnWithImapiAsync(isoPath, preferredDevice, requestedSpeed, cancellationToken);
+                var nativeBurnAttempt = await TryBurnWithImapiAsync(isoPath, preferredDevice, requestedSpeed, settings.MediaKind.IsBluray, cancellationToken);
                 if (nativeBurnAttempt.Outcome == DiscBurnOutcome.Succeeded)
                 {
                     return nativeBurnAttempt;
@@ -97,7 +98,7 @@ public sealed class DiscBurnService
                 // Auto-retry once after a short delay — the drive often just needs
                 // a moment to settle after initial disc insertion.
                 await Task.Delay(TimeSpan.FromSeconds(10), cancellationToken);
-                var retryAttempt = await TryBurnWithImapiAsync(isoPath, preferredDevice, requestedSpeed, cancellationToken);
+                var retryAttempt = await TryBurnWithImapiAsync(isoPath, preferredDevice, requestedSpeed, settings.MediaKind.IsBluray, cancellationToken);
                 if (retryAttempt.Outcome == DiscBurnOutcome.Succeeded)
                 {
                     return retryAttempt;
@@ -174,6 +175,12 @@ public sealed class DiscBurnService
                     "drutil burn -speed <Nx> -verify -eject <iso>");
             }
 
+            var status = await _toolRunner.RunAsync(drutil, ["status"], workingDirectory, cancellationToken);
+            if (CheckMacDisc(status.StandardOutput, settings.MediaKind.IsBluray, new FileInfo(isoPath).Length) is { } discProblem)
+            {
+                return new DiscBurnResult(DiscBurnOutcome.Failed, discProblem);
+            }
+
             var macArgs = new List<string> { "burn", "-speed", requestedSpeed.ToString(), "-verify", "-eject", isoPath };
 
             var macPreview = $"drutil {string.Join(' ', macArgs)}";
@@ -237,7 +244,7 @@ public sealed class DiscBurnService
         IntPtr template, out IStream stream);
 
     [SupportedOSPlatform("windows")]
-    private static DiscBurnResult TryBurnWithImapi(string isoPath, string? preferredDevice, int writeSpeed, CancellationToken cancellationToken)
+    private static DiscBurnResult TryBurnWithImapi(string isoPath, string? preferredDevice, int writeSpeed, bool isBluray, CancellationToken cancellationToken)
     {
             var discMasterType = Type.GetTypeFromProgID("IMAPI2.MsftDiscMaster2");
             var recorderType = Type.GetTypeFromProgID("IMAPI2.MsftDiscRecorder2");
@@ -357,6 +364,10 @@ public sealed class DiscBurnService
                 {
                     return new DiscBurnResult(DiscBurnOutcome.Failed, mediaSupport);
                 }
+                if (DescribeWrongDiscType((object)dataWriter, isBluray) is { } wrongDisc)
+                {
+                    return new DiscBurnResult(DiscBurnOutcome.Failed, wrongDisc);
+                }
                 TrySetImapiWriteSpeed(dataWriter, writeSpeed);
 
                 // Last chance to stop: interrupting a write ruins the disc.
@@ -418,7 +429,7 @@ public sealed class DiscBurnService
     }
 
     [SupportedOSPlatform("windows")]
-    private static Task<DiscBurnResult> TryBurnWithImapiAsync(string isoPath, string? preferredDevice, int writeSpeed, CancellationToken cancellationToken)
+    private static Task<DiscBurnResult> TryBurnWithImapiAsync(string isoPath, string? preferredDevice, int writeSpeed, bool isBluray, CancellationToken cancellationToken)
     {
         var tcs = new TaskCompletionSource<DiscBurnResult>(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -432,7 +443,7 @@ public sealed class DiscBurnService
                     return;
                 }
 
-                var result = TryBurnWithImapi(isoPath, preferredDevice, writeSpeed, cancellationToken);
+                var result = TryBurnWithImapi(isoPath, preferredDevice, writeSpeed, isBluray, cancellationToken);
                 tcs.TrySetResult(result);
             }
             catch (Exception ex)
@@ -674,6 +685,47 @@ public sealed class DiscBurnService
             : string.Join(", ", supportedTypes);
 
         return $"Current disc media is not supported by the selected recorder. MediaType={mediaTypeText}, HeuristicallyBlank={mediaStateText}, SupportedMediaTypes={supportedTypesText}.";
+    }
+
+    private static string? DescribeWrongDiscType(dynamic dataWriter, bool isBluray)
+    {
+        // IMAPI_MEDIA_PHYSICAL_TYPE: 5 to 11 and 13 are recordable DVDs, 18 and 19 recordable Blu-rays.
+        if (!int.TryParse(ReadDynamicValueAsString(dataWriter, "CurrentPhysicalMediaType"), out int type) || type == 0)
+            return null;
+        var matches = isBluray ? type is 18 or 19 : type is (>= 5 and <= 11) or 13;
+        return matches ? null : WrongDiscMessage(isBluray, type is >= 17 and <= 19 ? "a Blu-ray disc" : "of another kind");
+    }
+
+    private static string WrongDiscMessage(bool isBluray, string found) =>
+        $"This project needs a blank {(isBluray ? "Blu-ray disc (BD-R)" : "DVD")}, but the disc in the drive is {found}. Nothing was written.";
+
+    /// <summary>
+    /// Checks the disc described by "drutil status". Returns what is wrong with it, or null only if it
+    /// is certainly a blank disc of the right kind.
+    /// </summary>
+    internal static string? CheckMacDisc(string drutilStatus, bool isBluray, long imageBytes)
+    {
+        var type = Regex.Match(drutilStatus, @"^\s*Type:\s*(.+?)(?:\s{2,}|\s*$)", RegexOptions.Multiline).Groups[1].Value;
+        if (type.Length == 0)
+            return "TubeBurn could not find a disc burner or read what is in it. Check that it is connected, then try again.";
+        if (type.StartsWith("No Media", StringComparison.OrdinalIgnoreCase))
+            return $"There is no disc in the drive. Insert a blank {(isBluray ? "Blu-ray disc (BD-R)" : "DVD")} and try again.";
+        if (!type.StartsWith(isBluray ? "BD" : "DVD", StringComparison.OrdinalIgnoreCase))
+            return WrongDiscMessage(isBluray, $"a {type}");
+
+        // A rewritable disc can be "overwritable" while it holds data, so only "blank" counts.
+        var writability = Regex.Match(drutilStatus, @"^\s*Writability:(.*)$", RegexOptions.Multiline);
+        var isBlank = writability.Success
+            ? writability.Groups[1].Value.Contains("blank")
+            : Regex.IsMatch(drutilStatus, @"^\s*Space Used:.*?blocks:\s*0\s", RegexOptions.Multiline);
+        if (!isBlank)
+            return "The disc in the drive is not blank. Insert a blank one, or erase it first if it is rewritable. Nothing was written.";
+
+        // "Space Free: 510:28:20 blocks: 2297888 / 4.71GB / 4.38GiB"; a block holds 2048 bytes.
+        var free = Regex.Match(drutilStatus, @"^\s*Space Free:.*?blocks:\s*(\d+)", RegexOptions.Multiline);
+        if (free.Success && long.TryParse(free.Groups[1].Value, out var blocks) && blocks > 0 && blocks * 2048 < imageBytes)
+            return $"The disc is too small: it holds {blocks * 2048 / 1e9:0.0} GB and this project needs {imageBytes / 1e9:0.0} GB. Nothing was written.";
+        return null;
     }
 
     private static IReadOnlyList<string> ReadSupportedMediaTypes(dynamic dataWriter)

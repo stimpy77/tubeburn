@@ -55,7 +55,8 @@ public sealed class DvdProjectParser
         bool NormalizeResolution = false,
         bool NormalizeVignette = true,
         bool ForceWidescreen = false,
-        string? PreferredBurnBackend = null)
+        string? PreferredBurnBackend = null,
+        string? TsMuxerToolPath = null)
     {
         public ProjectSettings ToSettings() =>
             new(
@@ -81,7 +82,8 @@ public sealed class DvdProjectParser
                 NormalizeResolution: NormalizeResolution,
                 NormalizeVignette: NormalizeVignette,
                 ForceWidescreen: ForceWidescreen,
-                PreferredBurnBackend: Enum.TryParse<BurnBackendKind>(PreferredBurnBackend, true, out var pbb) ? pbb : BurnBackendKind.Imapi2);
+                PreferredBurnBackend: Enum.TryParse<BurnBackendKind>(PreferredBurnBackend, true, out var pbb) ? pbb : BurnBackendKind.Imapi2,
+                TsMuxerToolPath: TsMuxerToolPath);
     }
 
     private sealed record ChannelDocument(

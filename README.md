@@ -16,11 +16,12 @@
 
 - **YouTube integration** — Paste URLs or playlist links; TubeBurn downloads videos, thumbnails, and channel artwork via yt-dlp
 - **Native DVD authoring** — Generates compliant DVD-Video structure (IFO, VOB, menus) entirely in C#. A built-in image writer packages it into a UDF 1.02 + ISO 9660 image; macOS uses `mkisofs` for this.
+- **Blu-ray authoring** — 1080p/1080i H.264 discs (BD-R, 25 GB) with the same two menu levels as the DVDs. Needs tsMuxeR.
 - **Interactive menus** — Two-level menu system: Channel Select → Video Select, with pagination, button highlights, and subpicture overlays
 - **Hardware-compatible output** — Produces DVD-Video discs playable on standalone DVD players, not just software players
 - **SkiaSharp menu rendering** — Channel avatars, video thumbnails, banner backgrounds, configurable fonts
 - **Smart transcoding** — Hardware-accelerated MPEG-2 encoding via ffmpeg with configurable bitrate (2–6 Mbps), parallel workers, and cache-aware re-transcoding
-- **Disc capacity validation** — Pre-build estimates and post-transcode hard gates for DVD-5 (4.37 GB) and DVD-9 (7.95 GB)
+- **Disc capacity validation** — Pre-build estimates and post-transcode hard gates for DVD-5 (4.37 GB), DVD-9 (7.95 GB) and single-layer Blu-ray (25 GB)
 - **Cross-platform burning** — IMAPI2 on Windows and the built-in `drutil` utility on macOS. ImgBurn remains an opt-in Windows fallback.
 - **Build-only mode** — Author a `VIDEO_TS` folder and ISO without burning, then test with VLC
 - **Web export** — [Export the DVD menu experience](docs/web-export.md) as a self-contained HTML/CSS/JS folder with working YouTube embeds (upload or zip-and-email)
@@ -32,7 +33,8 @@
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp) — YouTube downloading
 
 Optional:
-- [VLC](https://www.videolan.org/) — test playback via `dvd:///` protocol
+- [tsMuxeR](https://github.com/justdan96/tsMuxer/releases) — required for Blu-ray discs only
+- [VLC](https://www.videolan.org/) — test playback via `dvd:///` and `bluray:///`
 - [dvdauthor](http://dvdauthor.sourceforge.net/) — optional external authoring backend
 - [ImgBurn](https://www.imgburn.com/) — Windows burn fallback (opt-in via `TB_ENABLE_IMGBURN_FALLBACK=1`)
 
@@ -80,7 +82,7 @@ TubeBurn discovers ffmpeg and yt-dlp from your system PATH automatically. You ca
 
 1. **Add videos** — Paste YouTube URLs into the queue. TubeBurn fetches metadata (title, duration, channel, thumbnails) in the background.
 2. **Configure** — Choose NTSC/PAL, disc type, video bitrate, and output folder.
-3. **Build** — TubeBurn downloads videos, transcodes to DVD-compliant MPEG-2, generates interactive menus with channel/video artwork, authors the full `VIDEO_TS` structure, and creates an ISO.
+3. **Build** — TubeBurn downloads videos, transcodes them for the disc type (MPEG-2 for DVD, H.264 for Blu-ray), generates interactive menus with channel/video artwork, authors the full `VIDEO_TS` structure, and creates an ISO.
 4. **Burn** — Write to DVD-R, or use build-only mode and test with VLC. On macOS, select DVD-9 when the post-transcode size exceeds the 4.37 GB DVD-5 limit.
 
 ## Project Structure
@@ -90,6 +92,7 @@ src/
   TubeBurn.App/            Avalonia UI desktop application
   TubeBurn.Domain/         Domain models (no external dependencies)
   TubeBurn.DvdAuthoring/   Native DVD authoring engine (no external dependencies)
+  TubeBurn.BlurayAuthoring/ Native Blu-ray authoring engine (no external dependencies)
   TubeBurn.Infrastructure/  External tool wrappers (ffmpeg, yt-dlp, SkiaSharp, IMAPI2)
   TubeBurn.WebExport/      CLI exporter: DVD menu experience → self-contained HTML/CSS/JS folder
 tests/

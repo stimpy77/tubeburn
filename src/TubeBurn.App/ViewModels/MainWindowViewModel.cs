@@ -26,6 +26,9 @@ public sealed class MainWindowViewModel : ObservableObject
     private string _selectedVideoStandard = "NTSC";
     private string _selectedDiscType = "DVD-5";
     private string _selectedWriteSpeed = "8x";
+    private static readonly ReadOnlyCollection<string> DvdBitrates = new(["Max (~6 Mbps)", "~5 Mbps", "~4 Mbps", "~3 Mbps", "~2 Mbps"]);
+    private static readonly ReadOnlyCollection<string> BlurayBitrates = new(["Max (~24 Mbps)", "~16 Mbps", "~12 Mbps", "~8 Mbps", "~5 Mbps"]);
+    private const string DefaultBlurayBitrate = "~12 Mbps"; // about 4.5 hours on a disc
     private string _selectedVideoBitrate = "Max (~6 Mbps)";
     private int _baselineBitrateKbps = 6000;
     private string _buildStatus = "Ready";
@@ -39,6 +42,7 @@ public sealed class MainWindowViewModel : ObservableObject
     private string _growisofsToolPath = string.Empty;
     private string _imgBurnToolPath = string.Empty;
     private string _vlcToolPath = string.Empty;
+    private string _tsMuxerToolPath = string.Empty;
     private string _selectedBurnDrive = AutoBurnDriveLabel;
     private bool _burnEnabled = true;
     private bool _ejectAfterBurn = true;
@@ -68,10 +72,10 @@ public sealed class MainWindowViewModel : ObservableObject
     public MainWindowViewModel()
     {
         Title = "TubeBurn";
-        Subtitle = "Queue URLs, inspect tool readiness, save or load project state, and drive the native-first DVD authoring flow from one place.";
+        Subtitle = "Queue URLs, inspect tool readiness, save or load project state, and build DVDs and Blu-ray discs from one place.";
 
         VideoStandards = new ReadOnlyCollection<string>(new List<string> { "NTSC", "PAL" });
-        DiscTypes = new ReadOnlyCollection<string>(new List<string> { "DVD-5", "DVD-9" });
+        DiscTypes = new ReadOnlyCollection<string>(Enum.GetValues<DiscMediaKind>().Select(kind => kind.DisplayName).ToList());
         WriteSpeeds = new ReadOnlyCollection<string>(new List<string> { "1x", "2x", "3x", "4x", "8x", "12x", "16x" });
         AuthorBackends = new ObservableCollection<BackendOption>
         {
@@ -91,7 +95,6 @@ public sealed class MainWindowViewModel : ObservableObject
             };
         _selectedAuthorBackend = AuthorBackends[0];
         _selectedBurnBackend = BurnBackends[0];
-        VideoBitrates = new ReadOnlyCollection<string>(new List<string> { "Max (~6 Mbps)", "~5 Mbps", "~4 Mbps", "~3 Mbps", "~2 Mbps" });
         FontFamilies = new ReadOnlyCollection<string>(SkiaMenuRenderer.GetAvailableFontFamilies().ToList());
         FontSizes = new ReadOnlyCollection<int>([16, 18, 20, 22, 24, 26, 28, 30, 32, 36]);
 
@@ -148,13 +151,33 @@ public sealed class MainWindowViewModel : ObservableObject
         get => _selectedDiscType;
         set
         {
-            if (SetProperty(ref _selectedDiscType, value))
+            var wasBluray = ParseMediaKind(_selectedDiscType).IsBluray;
+            if (value is not null && SetProperty(ref _selectedDiscType, value))
             {
+                if (ParseMediaKind(value).IsBluray != wasBluray)
+                    SwitchMediaFormat();
                 OnPropertyChanged(nameof(ProjectSummary));
                 RefreshMetrics();
             }
         }
     }
+
+    /// <summary>DVDs and Blu-rays need differently encoded files and offer different bitrates.</summary>
+    private void SwitchMediaFormat()
+    {
+        var isBluray = ParseMediaKind(SelectedDiscType).IsBluray;
+        foreach (var item in Queue)
+            item.TranscodedPath = Path.ChangeExtension(item.TranscodedPath, TranscodedExtension);
+
+        VideoBitrates = isBluray ? BlurayBitrates : DvdBitrates;
+        OnPropertyChanged(nameof(VideoBitrates));
+        _selectedVideoBitrate = isBluray ? DefaultBlurayBitrate : DvdBitrates[0];
+        _baselineBitrateKbps = ParseVideoBitrate(_selectedVideoBitrate);
+        OnPropertyChanged(nameof(SelectedVideoBitrate));
+        RecalculateEstimatedSizes();
+    }
+
+    private string TranscodedExtension => ParseMediaKind(SelectedDiscType).IsBluray ? ".m2ts" : ".mpg";
 
     public string SelectedWriteSpeed
     {
@@ -167,7 +190,8 @@ public sealed class MainWindowViewModel : ObservableObject
         get => _selectedVideoBitrate;
         set
         {
-            if (SetProperty(ref _selectedVideoBitrate, value))
+            // The list clears its selection while its choices are replaced.
+            if (value is not null && SetProperty(ref _selectedVideoBitrate, value))
             {
                 RecalculateEstimatedSizes();
                 RefreshMetrics();
@@ -260,6 +284,12 @@ public sealed class MainWindowViewModel : ObservableObject
     {
         get => _imgBurnToolPath;
         set => SetProperty(ref _imgBurnToolPath, value);
+    }
+
+    public string TsMuxerToolPath
+    {
+        get => _tsMuxerToolPath;
+        set => SetProperty(ref _tsMuxerToolPath, value);
     }
 
     public string VlcToolPath
@@ -361,7 +391,7 @@ public sealed class MainWindowViewModel : ObservableObject
 
     public ObservableCollection<BackendOption> BurnBackends { get; }
 
-    public ReadOnlyCollection<string> VideoBitrates { get; }
+    public ReadOnlyCollection<string> VideoBitrates { get; private set; } = DvdBitrates;
 
     public ReadOnlyCollection<string> FontFamilies { get; }
 
@@ -507,7 +537,7 @@ public sealed class MainWindowViewModel : ObservableObject
             usedNames.Add(mediaBaseName);
 
             var sourcePath = Path.Combine(OutputFolder, "downloads", $"{mediaBaseName}.mp4");
-            var transcodedPath = Path.Combine(OutputFolder, "transcoded", $"{mediaBaseName}.mpg");
+            var transcodedPath = Path.Combine(OutputFolder, "transcoded", $"{mediaBaseName}{TranscodedExtension}");
 
             var item = new QueuedVideoItem
             {
@@ -574,7 +604,7 @@ public sealed class MainWindowViewModel : ObservableObject
 
         OutputFolder = project.Settings.OutputDirectory;
         SelectedVideoStandard = project.Settings.Standard == VideoStandard.Ntsc ? "NTSC" : "PAL";
-        SelectedDiscType = project.Settings.MediaKind == DiscMediaKind.Dvd5 ? "DVD-5" : "DVD-9";
+        SelectedDiscType = project.Settings.MediaKind.DisplayName;
         SelectedWriteSpeed = $"{project.Settings.WriteSpeed}x";
         _baselineBitrateKbps = project.Settings.VideoBitrateKbps;
         SelectedVideoBitrate = FormatVideoBitrate(project.Settings.VideoBitrateKbps);
@@ -597,6 +627,7 @@ public sealed class MainWindowViewModel : ObservableObject
         GrowisofsToolPath = project.Settings.GrowisofsToolPath ?? string.Empty;
         ImgBurnToolPath = project.Settings.ImgBurnToolPath ?? string.Empty;
         VlcToolPath = project.Settings.VlcToolPath ?? string.Empty;
+        TsMuxerToolPath = project.Settings.TsMuxerToolPath ?? string.Empty;
         SelectedBurnDrive = string.IsNullOrWhiteSpace(project.Settings.BurnDevice)
             ? AutoBurnDriveLabel
             : project.Settings.BurnDevice;
@@ -625,7 +656,7 @@ public sealed class MainWindowViewModel : ObservableObject
                 var mediaBaseName = EnsureUniqueSlug(CreateMediaBaseName(uri, video.Url), usedNames);
                 usedNames.Add(mediaBaseName);
 
-                var transcodedPath = Path.Combine(OutputFolder, "transcoded", $"{mediaBaseName}.mpg");
+                var transcodedPath = Path.Combine(OutputFolder, "transcoded", $"{mediaBaseName}{TranscodedExtension}");
                 var hasTranscoded = File.Exists(transcodedPath);
                 var hasDuration = video.Duration > TimeSpan.Zero;
 
@@ -705,6 +736,7 @@ public sealed class MainWindowViewModel : ObservableObject
             GrowisofsToolPath: NormalizeToolPath(GrowisofsToolPath),
             ImgBurnToolPath: NormalizeToolPath(ImgBurnToolPath),
             VlcToolPath: NormalizeToolPath(VlcToolPath),
+            TsMuxerToolPath: NormalizeToolPath(TsMuxerToolPath),
             BurnDevice: NormalizeBurnDevice(SelectedBurnDrive),
             MenuTitle: MenuTitle,
             EndOfVideoAction: EndOfVideoGoToMenu ? TitleEndBehavior.GoToMenu : TitleEndBehavior.PlayNextVideo,
@@ -1072,7 +1104,7 @@ public sealed class MainWindowViewModel : ObservableObject
             foreach (var item in Queue)
             {
                 item.Status = "Authored";
-                item.Detail = "Included in authored VIDEO_TS structure.";
+                item.Detail = "Included on the authored disc.";
                 item.Progress = 100;
             }
         }
@@ -1122,7 +1154,7 @@ public sealed class MainWindowViewModel : ObservableObject
         foreach (var item in Queue)
         {
             item.Status = "Authored";
-            item.Detail = "Reusing previously authored VIDEO_TS/ISO artifacts.";
+            item.Detail = "Reusing the previously authored disc.";
             item.Progress = 100;
         }
 
@@ -1219,7 +1251,7 @@ public sealed class MainWindowViewModel : ObservableObject
             usedNames.Add(uniqueBase);
 
             item.SourcePath = Path.Combine(OutputFolder, "downloads", $"{uniqueBase}.mp4");
-            item.TranscodedPath = Path.Combine(OutputFolder, "transcoded", $"{uniqueBase}.mpg");
+            item.TranscodedPath = Path.Combine(OutputFolder, "transcoded", $"{uniqueBase}{TranscodedExtension}");
         }
 
         RefreshMetrics();
@@ -1249,6 +1281,9 @@ public sealed class MainWindowViewModel : ObservableObject
                 break;
             case "vlc":
                 VlcToolPath = path;
+                break;
+            case "tsMuxeR":
+                TsMuxerToolPath = path;
                 break;
             default:
                 return;
@@ -1339,7 +1374,9 @@ public sealed class MainWindowViewModel : ObservableObject
         if (_previewPages.Count == 0) return;
 
         var page = _previewPages[_previewPageIndex];
-        var pngBytes = SkiaMenuRenderer.RenderPreview(page, standard, SelectedFontFamily, SelectedFontSize);
+        var pngBytes = ParseMediaKind(SelectedDiscType).IsBluray
+            ? SkiaMenuRenderer.RenderHdPng(page, SelectedFontFamily, SelectedFontSize)
+            : SkiaMenuRenderer.RenderPreview(page, standard, SelectedFontFamily, SelectedFontSize);
 
         using var stream = new MemoryStream(pngBytes);
         MenuPreviewImage = new Bitmap(stream);
@@ -1407,9 +1444,9 @@ public sealed class MainWindowViewModel : ObservableObject
         PipelineStages.Clear();
         PipelineStages.Add(new PipelineStageItem("Download", "Resolve source media with yt-dlp.", "Pending", _pendingBrush,
             cleanupFolder: Path.Combine(OutputFolder, "downloads")));
-        PipelineStages.Add(new PipelineStageItem("Transcode", "Convert sources to DVD-compliant MPEG-2.", "Pending", _pendingBrush,
+        PipelineStages.Add(new PipelineStageItem("Transcode", "Convert videos to the format the disc needs.", "Pending", _pendingBrush,
             cleanupFolder: Path.Combine(OutputFolder, "transcoded")));
-        PipelineStages.Add(new PipelineStageItem("Author", "Generate VIDEO_TS + ISO with native-first authoring.", "Pending", _pendingBrush,
+        PipelineStages.Add(new PipelineStageItem("Author", "Build the menus and the disc image.", "Pending", _pendingBrush,
             cleanupFolder: Path.Combine(OutputFolder, ".tubeburn")));
         PipelineStages.Add(new PipelineStageItem("Burn", "Write authored output to disc using native burner.", "Pending", _pendingBrush));
         RefreshCleanupStates();
@@ -1584,8 +1621,8 @@ public sealed class MainWindowViewModel : ObservableObject
         "To reduce size:\n" +
         "  - Lower the Video Bitrate in Project Settings (trades quality for space)\n" +
         "  - Remove videos from the queue\n" +
-        "  - Switch to DVD-9 (dual layer, 7.95 GB)\n\n" +
-        "Lower bitrates (3-4 Mbps) are still DVD-quality for most content.\n" +
+        "  - Switch to DVD-9 (dual layer, 7.95 GB) or Blu-ray (25 GB)\n\n" +
+        "On DVD, lower bitrates (3-4 Mbps) are still DVD-quality for most content.\n" +
         "Below 2 Mbps, compression artifacts become noticeable.";
 
     public void RefreshMetricsPublic() => RefreshMetrics();
@@ -1594,7 +1631,7 @@ public sealed class MainWindowViewModel : ObservableObject
     {
         var anyEstimating = Queue.Any(item => item.IsEstimating);
         var totalBytes = Queue.Sum(item => item.EstimatedSizeBytes);
-        var discCapacity = SelectedDiscType == "DVD-9" ? 8_540_000_000d : 4_700_000_000d;
+        var discCapacity = (double)ParseMediaKind(SelectedDiscType).CapacityBytes;
         var usageRatio = discCapacity == 0 ? 0 : totalBytes / discCapacity;
         // Only count channels from resolved items to avoid flicker during metadata fetch.
         var resolvedItems = anyEstimating
@@ -1699,29 +1736,18 @@ public sealed class MainWindowViewModel : ObservableObject
     private static VideoStandard ParseStandard(string value) =>
         string.Equals(value, "PAL", StringComparison.OrdinalIgnoreCase) ? VideoStandard.Pal : VideoStandard.Ntsc;
 
-    private static DiscMediaKind ParseMediaKind(string value) =>
-        string.Equals(value, "DVD-9", StringComparison.OrdinalIgnoreCase) ? DiscMediaKind.Dvd9 : DiscMediaKind.Dvd5;
+    private static DiscMediaKind ParseMediaKind(string? value) =>
+        Enum.GetValues<DiscMediaKind>().FirstOrDefault(kind => kind.DisplayName == value);
 
     private static int ParseWriteSpeed(string value) =>
         int.TryParse(value.TrimEnd('x', 'X'), out var speed) ? speed : 8;
 
-    internal static int ParseVideoBitrate(string value) => value switch
-    {
-        "~5 Mbps" => 5000,
-        "~4 Mbps" => 4000,
-        "~3 Mbps" => 3000,
-        "~2 Mbps" => 2000,
-        _ => 6000,
-    };
+    internal static int ParseVideoBitrate(string? value) =>
+        int.TryParse(string.Concat((value ?? "").Where(char.IsAsciiDigit)), out var mbps) ? mbps * 1000 : 6000;
 
-    private static string FormatVideoBitrate(int kbps) => kbps switch
-    {
-        5000 => "~5 Mbps",
-        4000 => "~4 Mbps",
-        3000 => "~3 Mbps",
-        2000 => "~2 Mbps",
-        _ => "Max (~6 Mbps)",
-    };
+    private string FormatVideoBitrate(int kbps) =>
+        VideoBitrates.FirstOrDefault(option => ParseVideoBitrate(option) == kbps)
+        ?? (ParseMediaKind(SelectedDiscType).IsBluray ? DefaultBlurayBitrate : DvdBitrates[0]);
 
     /// <summary>
     /// Estimate transcoded file size from target bitrate and duration.

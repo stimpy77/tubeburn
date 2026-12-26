@@ -13,7 +13,8 @@ public interface IExternalToolRunner
         CancellationToken cancellationToken);
 }
 
-public sealed class ProcessExternalToolRunner : IExternalToolRunner
+/// <param name="killOnCancel">Ends the tool on cancellation instead of leaving it running. Never use this for burning.</param>
+public sealed class ProcessExternalToolRunner(bool killOnCancel = false) : IExternalToolRunner
 {
     public async Task<ExternalToolRunResult> RunAsync(
         string executablePath,
@@ -46,7 +47,16 @@ public sealed class ProcessExternalToolRunner : IExternalToolRunner
         var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
         var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
 
-        await process.WaitForExitAsync(cancellationToken);
+        try
+        {
+            await process.WaitForExitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (killOnCancel)
+        {
+            try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { /* already ended */ }
+            await process.WaitForExitAsync(CancellationToken.None);
+            throw;
+        }
         var stdout = await stdoutTask;
         var stderr = await stderrTask;
 

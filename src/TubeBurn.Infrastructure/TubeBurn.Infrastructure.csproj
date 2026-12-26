@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\TubeBurn.Domain\TubeBurn.Domain.csproj" />
+    <ProjectReference Include="..\TubeBurn.BlurayAuthoring\TubeBurn.BlurayAuthoring.csproj" />
     <ProjectReference Include="..\TubeBurn.DvdAuthoring\TubeBurn.DvdAuthoring.csproj" />
   </ItemGroup>
 

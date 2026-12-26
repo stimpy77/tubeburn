@@ -550,7 +550,7 @@
                                 <StackPanel Spacing="10" Margin="0,10,0,0">
                                     <TextBlock Classes="muted" Text="If a tool is missing, browse to its executable. TubeBurn also checks OS default install paths first." TextWrapping="Wrap" />
 
-                                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="8">
+                                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="8">
                                         <TextBlock Grid.Row="0" VerticalAlignment="Center" Text="yt-dlp" />
                                         <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding YtDlpToolPath, Mode=TwoWay}" Watermark="Auto-detect if empty" />
                                         <Button x:Name="BrowseYtDlpToolButton" Grid.Row="0" Grid.Column="2" Classes="secondary" Tag="yt-dlp" Click="OnBrowseToolPathClick" Content="Browse" />
@@ -578,6 +578,10 @@
                                         <TextBlock Grid.Row="6" VerticalAlignment="Center" Text="vlc" />
                                         <TextBox Grid.Row="6" Grid.Column="1" Text="{Binding VlcToolPath, Mode=TwoWay}" Watermark="Auto-detect if empty" />
                                         <Button x:Name="BrowseVlcToolButton" Grid.Row="6" Grid.Column="2" Classes="secondary" Tag="vlc" Click="OnBrowseToolPathClick" Content="Browse" />
+
+                                        <TextBlock Grid.Row="7" VerticalAlignment="Center" Text="tsMuxeR" />
+                                        <TextBox Grid.Row="7" Grid.Column="1" Text="{Binding TsMuxerToolPath, Mode=TwoWay}" Watermark="Auto-detect if empty (Blu-ray only)" />
+                                        <Button x:Name="BrowseTsMuxerToolButton" Grid.Row="7" Grid.Column="2" Classes="secondary" Tag="tsMuxeR" Click="OnBrowseToolPathClick" Content="Browse" />
                                     </Grid>
                                 </StackPanel>
                             </Expander>

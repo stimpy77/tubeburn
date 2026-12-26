@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net.Http;
 using System.Text;
+using TubeBurn.BlurayAuthoring;
 using TubeBurn.Domain;
 
 namespace TubeBurn.Infrastructure;
@@ -101,6 +102,13 @@ public sealed class MediaPipelineService
         {
             var missing = string.Join(", ", new[] { ytDlp is null ? "yt-dlp" : null, ffmpeg is null ? "ffmpeg" : null }.Where(static item => item is not null));
             return new MediaPipelineResult(false, $"Media preparation requires missing tool(s): {missing}.", "Download");
+        }
+
+        var isBluray = project.Settings.MediaKind.IsBluray;
+        var tsMuxer = isBluray ? ExternalToolPathResolver.Resolve("tsMuxeR", project.Settings.TsMuxerToolPath).ResolvedPath : null;
+        if (isBluray && tsMuxer is null)
+        {
+            return new MediaPipelineResult(false, BlurayAuthoringBackend.MissingTsMuxerMessage, "Download");
         }
 
         Directory.CreateDirectory(workingDirectory);
@@ -209,6 +217,11 @@ public sealed class MediaPipelineService
                         ytdlpOutputTemplate,
                         video.Url,
                     };
+                    if (isBluray)
+                    {
+                        // Nothing larger than the disc's picture, and no HDR, which Blu-ray cannot show.
+                        downloadArgs.InsertRange(0, ["-S", "res:1080,hdr:sdr"]);
+                    }
 
                     var downloadResult = await _toolRunner.RunAsync(ytDlp, downloadArgs, workingDirectory, cancellationToken);
                     if (downloadResult.ExitCode != 0)
@@ -288,6 +301,13 @@ public sealed class MediaPipelineService
                 foreach (var v in channel.Videos.Where(v => EffectiveAspect(v) != DvdAspectRatio.Wide16x9))
                     videosNeedingBlurFill.Add(v.Url);
             }
+        }
+
+        if (isBluray)
+        {
+            return await PrepareBlurayClipsAsync(
+                project, new BlurayClipEncoder(ffmpeg, tsMuxer!), ffmpeg, resolvedSourcePaths, videosNeedingBlurFill,
+                manifest, transcodeDirectory, onProgress, cancellationToken);
         }
 
         foreach (var video in allVideos)
@@ -391,7 +411,7 @@ public sealed class MediaPipelineService
                     video.Url,
                     "Transcode",
                     "Done",
-                    "DVD-ready media prepared.",
+                    "Disc-ready media prepared.",
                     100,
                     PhasePercentage(transcodedCount, totalCount, 0, phaseStart: 35, phaseSpan: 65)));
         }
@@ -399,6 +419,76 @@ public sealed class MediaPipelineService
         manifest.Save(transcodeDirectory);
 
         return new MediaPipelineResult(true, "Download and transcode preparation completed.");
+    }
+
+    private static async Task<MediaPipelineResult> PrepareBlurayClipsAsync(
+        TubeBurnProject project, BlurayClipEncoder encoder, string ffmpeg, Dictionary<VideoSource, string> sourcePaths,
+        HashSet<string> videosNeedingBlurFill, TranscodeManifest manifest, string transcodeDirectory,
+        Action<MediaPipelineProgress>? onProgress, CancellationToken cancellationToken)
+    {
+        var videos = project.Videos;
+        var settings = project.Settings;
+        VideoSource? current = null;
+        try
+        {
+            var sources = new Dictionary<VideoSource, SourceMediaInfo>();
+            foreach (var video in videos)
+            {
+                current = video;
+                sources[video] = await encoder.ProbeAsync(sourcePaths[video], transcodeDirectory, cancellationToken);
+            }
+            var format = BlurayClipEncoder.ChooseFormat(sources.Values, settings.Standard);
+
+            for (var i = 0; i < videos.Count; i++)
+            {
+                var video = current = videos[i];
+                var blurFill = videosNeedingBlurFill.Contains(video.Url);
+                var cacheKey = $"{format}{(blurFill ? settings.NormalizeVignette ? "+blur+vignette" : "+blur" : "")}";
+                var clip = BlurayClipEncoder.ClipAt(video.TranscodedPath);
+                if (!File.Exists(clip.InfoPath) || !manifest.IsCacheValid(clip.StreamPath, video.Url, settings.VideoBitrateKbps, cacheKey))
+                {
+                    File.Delete(clip.StreamPath);
+                    var videoPath = Path.ChangeExtension(clip.StreamPath, ".264");
+                    var audioPath = Path.ChangeExtension(clip.StreamPath, ".ac3");
+                    try
+                    {
+                        Report("Active", "Encoding for Blu-ray.", 1, i);
+                        var result = await RunFfmpegWithProgressAsync(
+                            ffmpeg,
+                            BlurayClipEncoder.BuildVideoArguments(
+                                sourcePaths[video], sources[video], format, settings.VideoBitrateKbps,
+                                blurFill, settings.NormalizeVignette, videoPath, audioPath),
+                            transcodeDirectory, video with { Duration = sources[video].Duration }, i, videos.Count, onProgress, cancellationToken);
+                        if (result.ExitCode != 0)
+                        {
+                            return new MediaPipelineResult(
+                                false, $"ffmpeg failed for '{video.Title}' (exit {result.ExitCode}). {ExtractFailureReason(result)}", "Transcode", video.Url);
+                        }
+                        await encoder.MuxAsync(videoPath, audioPath, format, clip.StreamPath, cancellationToken);
+                    }
+                    finally
+                    {
+                        File.Delete(videoPath);
+                        File.Delete(audioPath);
+                    }
+
+                    // Saved after each video, so that stopping a long build keeps the finished ones.
+                    manifest.RecordEntry(clip.StreamPath, video.Url, settings.VideoBitrateKbps, cacheKey);
+                    manifest.Save(transcodeDirectory);
+                }
+                Report("Done", "Blu-ray clip prepared.", 100, i + 1);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return new MediaPipelineResult(false, $"Preparing '{current?.Title}' for Blu-ray failed: {ex.Message}", "Transcode", current?.Url);
+        }
+
+        return new MediaPipelineResult(true, "Download and Blu-ray encoding completed.");
+
+        void Report(string status, string detail, double progress, int completed) => onProgress?.Invoke(new MediaPipelineProgress(
+            current!.Url, "Transcode", status, detail, progress,
+            PhasePercentage(completed, videos.Count, 0, phaseStart: 35, phaseSpan: 65)));
     }
 
     /// <summary>
@@ -848,7 +938,7 @@ public sealed class MediaPipelineService
             {
                 if (long.TryParse(line["out_time_ms=".Length..], NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
                 {
-                    latestOutTimeMs = Math.Max(parsed, latestOutTimeMs);
+                    latestOutTimeMs = Math.Max(parsed / 1000, latestOutTimeMs); // despite its name, in microseconds
                     ReportProgress(latestOutTimeMs, $"Transcoding '{video.Title}' ({Math.Round((latestOutTimeMs / 1000.0), 1)}s processed).");
                 }
             }

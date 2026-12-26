@@ -11,6 +11,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="TubeBurn.BlurayAuthoring" />
     <InternalsVisibleTo Include="TubeBurn.Tests" />
   </ItemGroup>
 </Project>

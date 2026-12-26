@@ -17,13 +17,15 @@ public sealed class TranscodeManifest
     {
         public string Url { get; set; } = string.Empty;
         public int BitrateKbps { get; set; }
+        public string Format { get; set; } = string.Empty;
         public long FileSizeBytes { get; set; }
     }
 
     /// <summary>
-    /// Check whether a cached transcode can be reused for the given file, URL, and bitrate.
+    /// Check whether a cached transcode can be reused for the given file, URL, bitrate,
+    /// and for Blu-ray also the picture format.
     /// </summary>
-    public bool IsCacheValid(string transcodedPath, string url, int bitrateKbps)
+    public bool IsCacheValid(string transcodedPath, string url, int bitrateKbps, string format = "")
     {
         if (!File.Exists(transcodedPath))
             return false;
@@ -31,16 +33,19 @@ public sealed class TranscodeManifest
         var key = Path.GetFileName(transcodedPath);
         return Entries.TryGetValue(key, out var entry)
             && string.Equals(entry.Url, url, StringComparison.OrdinalIgnoreCase)
-            && entry.BitrateKbps == bitrateKbps;
+            && entry.BitrateKbps == bitrateKbps
+            && entry.Format == format
+            && entry.FileSizeBytes == new FileInfo(transcodedPath).Length;
     }
 
-    public void RecordEntry(string transcodedPath, string url, int bitrateKbps)
+    public void RecordEntry(string transcodedPath, string url, int bitrateKbps, string format = "")
     {
         var key = Path.GetFileName(transcodedPath);
         Entries[key] = new TranscodeManifestEntry
         {
             Url = url,
             BitrateKbps = bitrateKbps,
+            Format = format,
             FileSizeBytes = File.Exists(transcodedPath) ? new FileInfo(transcodedPath).Length : 0,
         };
     }

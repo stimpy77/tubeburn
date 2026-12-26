@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using SkiaSharp;
 using TubeBurn.Domain;
+using TubeBurn.BlurayAuthoring;
 using TubeBurn.DvdAuthoring;
 
 namespace TubeBurn.Infrastructure;
@@ -103,6 +104,24 @@ public static class SkiaMenuRenderer
         return data.ToArray();
     }
 
+    /// <summary>
+    /// Renders a menu page as a 1920x1080 PNG for Blu-ray, whose pixels are square.
+    /// The layout keeps its proportions and is centred, as BlurayDiscBuilder places the buttons.
+    /// </summary>
+    public static byte[] RenderHdPng(MenuPage page, string? fontFamily = null, int fontSize = 0)
+    {
+        using var bitmap = new SKBitmap(1920, 1080);
+        using var canvas = new SKCanvas(bitmap);
+        DrawBackground(canvas, page, bitmap.Width, bitmap.Height);
+        canvas.Translate(BlurayDiscBuilder.LayoutOffsetX, 0);
+        canvas.Scale(BlurayDiscBuilder.LayoutScale);
+        DrawContent(canvas, page, 720, 480, fontFamily, fontSize);
+
+        using var image = SKImage.FromBitmap(bitmap);
+        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+        return data.ToArray();
+    }
+
     private static void RenderToPng(MenuPage page, int width, int height, string outputPath,
         string? fontFamily = null, int fontSize = 0)
     {
@@ -119,7 +138,22 @@ public static class SkiaMenuRenderer
     private static void RenderToCanvas(SKCanvas canvas, MenuPage page, int width, int height,
         string? fontFamily = null, int fontSize = 0)
     {
-        // Draw full-frame background before PAR transform
+        DrawBackground(canvas, page, width, height);
+
+        // Pre-squeeze horizontally so content looks correct after the player stretches to 16:9.
+        var parScale = MenuButtonHighlightRenderer.HorizontalScale(height == 480 ? VideoStandard.Ntsc : VideoStandard.Pal);
+        var parOffset = width * (1f - parScale) / 2f;
+
+        // Apply PAR compensation: squeeze horizontally, center in frame
+        canvas.Save();
+        canvas.Translate(parOffset, 0);
+        canvas.Scale(parScale, 1f);
+        DrawContent(canvas, page, width, height, fontFamily, fontSize);
+        canvas.Restore();
+    }
+
+    private static void DrawBackground(SKCanvas canvas, MenuPage page, int width, int height)
+    {
         if (page.Type == MenuPageType.ChannelSelect)
         {
             canvas.Clear(L1Background);
@@ -139,22 +173,15 @@ public static class SkiaMenuRenderer
             using var overlayPaint = new SKPaint { Color = L2OverlayColor };
             canvas.DrawRect(0, 0, width, height, overlayPaint);
         }
+    }
 
-        // Pre-squeeze horizontally so content looks correct after the player stretches to 16:9.
-        var parScale = MenuButtonHighlightRenderer.HorizontalScale(height == 480 ? VideoStandard.Ntsc : VideoStandard.Pal);
-        var parOffset = width * (1f - parScale) / 2f;
-
-        // Apply PAR compensation: squeeze horizontally, center in frame
-        canvas.Save();
-        canvas.Translate(parOffset, 0);
-        canvas.Scale(parScale, 1f);
-
+    private static void DrawContent(SKCanvas canvas, MenuPage page, int width, int height,
+        string? fontFamily, int fontSize)
+    {
         if (page.Type == MenuPageType.ChannelSelect)
             RenderChannelSelectContent(canvas, page, width, height, fontFamily, fontSize);
         else
             RenderVideoSelectContent(canvas, page, width, height, fontFamily, fontSize);
-
-        canvas.Restore();
     }
 
     // ── Level 1: Channel Select ──────────────────────────────────────

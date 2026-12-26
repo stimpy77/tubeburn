@@ -12,6 +12,7 @@ public sealed class ToolDiscoveryService
         [
             DiscoverTool("yt-dlp", settings.YtDlpToolPath),
             DiscoverTool("ffmpeg", settings.FfmpegToolPath),
+            DiscoverTool("tsMuxeR", settings.TsMuxerToolPath),
             DiscoverTool("dvdauthor", settings.ExternalAuthoringToolPath),
             DiscoverTool("mkisofs", settings.IsoBuilderToolPath),
             OperatingSystem.IsMacOS()
