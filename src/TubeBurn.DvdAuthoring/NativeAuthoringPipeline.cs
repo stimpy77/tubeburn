@@ -251,7 +251,8 @@ public sealed class NativeAuthoringPipeline : IDvdAuthoringBackend
                 menuPages: videoMenuPages.Count > 0 ? videoMenuPages : null,
                 menuVobSizeBytes: menuVobSize,
                 endOfVideoAction: project.Settings.EndOfVideoAction,
-                nextChapterAction: useChapters ? TitleEndBehavior.PlayNextVideo : TitleEndBehavior.GoToMenu,
+                nextChapterAction: project.Settings.NextChapterAction,
+                separateTitles: !useChapters,
                 menuPageSectorOffsets: menuPageSectorOffsets.Count > 0 ? menuPageSectorOffsets : null,
                 aspectRatio: channelAspect,
                 vobuStartPts: allVobuStartPts);

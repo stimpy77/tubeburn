@@ -473,7 +473,7 @@ Tool discovery: `ExternalToolPathResolver` checks configured path → OS default
 8. Pagination via `LinkPgcn` between menu PGCs
 9. `MenuBackgroundRenderCallback` delegate decouples background rendering from authoring engine
 10. `MenuBackgroundRenderCallback` wired in `AuthoringBackendSelector` when ffmpeg is available — menus activate automatically
-11. End-of-video behavior toggle: play next video (`LinkPGCN` chaining with `STC_discontinuity`) or return to menu (`CallSS VTSM ROOT`)
+11. End-of-video behavior toggle: play next video (`LinkPGCN` chaining with `STC_discontinuity`) or return to menu (`CallSS VTSM ROOT` as a cell command, so that >>| still goes to the next video)
 12. Multi-chapter and multi-title DVD topologies with correct hardware player playback
 
 ### Phase 4a — SkiaSharp Menu Rendering (done)

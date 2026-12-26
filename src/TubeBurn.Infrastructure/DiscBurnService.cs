@@ -454,35 +454,16 @@ public sealed class DiscBurnService
             return;
         }
 
-        var bytesPerSecond = (long)writeSpeed * 1_385_000L;
+        // Drives pick the fastest speed not above the request, so round up: 1x is 676.27 sectors per second.
+        var sectorsPerSecond = (int)Math.Ceiling(writeSpeed * 1_385_000.0 / 2048);
 
         try
         {
-            dataWriter.RequestedWriteSpeed = bytesPerSecond;
-            return;
+            dataWriter.SetWriteSpeed(sectorsPerSecond, false);
         }
         catch
         {
-            // Best-effort fallback to alternate IMAPI properties across versions.
-        }
-
-        try
-        {
-            dataWriter.WriteSpeed = bytesPerSecond;
-            return;
-        }
-        catch
-        {
-            // Best-effort fallback to Speed property if available.
-        }
-
-        try
-        {
-            dataWriter.Speed = bytesPerSecond;
-        }
-        catch
-        {
-            // Ignore when speed property is unavailable.
+            // The drive keeps its default speed.
         }
     }
 

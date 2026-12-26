@@ -237,7 +237,8 @@ public static class DvdIfoWriter
         TitleEndBehavior nextChapterAction = TitleEndBehavior.PlayNextVideo,
         IReadOnlyList<int>? menuPageSectorOffsets = null,
         DvdAspectRatio aspectRatio = DvdAspectRatio.Wide16x9,
-        IReadOnlyList<IReadOnlyList<long>>? vobuStartPts = null)
+        IReadOnlyList<IReadOnlyList<long>>? vobuStartPts = null,
+        bool separateTitles = false)
     {
         var videoCount = vobFileSizes.Count;
         var hasMenu = menuPages is not null && menuPages.Count > 0;
@@ -247,9 +248,9 @@ public static class DvdIfoWriter
         // Multi-chapter: 1 title with N chapters/programs/cells (>>| = next chapter).
         //   Activated when nextChapterAction == PlayNextVideo AND menus are present.
         //   Cell commands handle per-video end-of-video behavior.
-        // Multi-title: N titles with 1 chapter each (>>| has no target).
-        //   Used when nextChapterAction == GoToMenu OR no menus (backward compat).
-        var multiChapter = nextChapterAction == TitleEndBehavior.PlayNextVideo && hasMenu;
+        // Multi-title: N titles with 1 chapter each (>>| follows the link to the next title).
+        //   Used when separateTitles is set, nextChapterAction == GoToMenu, or there are no menus.
+        var multiChapter = nextChapterAction == TitleEndBehavior.PlayNextVideo && hasMenu && !separateTitles;
 
         // Compute sector layout within concatenated title VOB data.
         // Title VOBs start AFTER menu VOB in the VTS file layout.
@@ -268,7 +269,10 @@ public static class DvdIfoWriter
         var cellsPerPgc = multiChapter ? videoCount : 1;
 
         // Cell commands: each cell gets CallSS VTSM when endOfVideoAction == GoToMenu in multi-chapter mode.
-        var nCellCmds = (multiChapter && endOfVideoAction == TitleEndBehavior.GoToMenu) ? videoCount : 0;
+        // With separate titles, each needs its own one if playing to the end and >>| lead to different places.
+        var nCellCmds = 0;
+        if (hasMenu && endOfVideoAction == TitleEndBehavior.GoToMenu && nextChapterAction == TitleEndBehavior.PlayNextVideo)
+            nCellCmds = multiChapter ? videoCount : 1;
         var cmdTblLen = 8 + 8 + nCellCmds * 8;           // hdr(8) + 1 post(8) + cell cmds
         var progMapLen = multiChapter ? ((videoCount + 1) & ~1) : 2;  // round to even
         var pgcLen = 0xEC + cmdTblLen + progMapLen + cellsPerPgc * 24 + cellsPerPgc * 4;
@@ -455,7 +459,7 @@ public static class DvdIfoWriter
             WriteMultiTitlePgcs(pgcit, pgcDataOffset, pgcLen,
                 videoCount, durations, vobStart, vobSectors,
                 vobuSectorOffsets, endOfVideoAction, nextChapterAction, menuPages,
-                standard, cmdTblLen, progMapLen);
+                standard, cmdTblLen, progMapLen, nCellCmds);
         }
 
         // ── VTS_C_ADT ─────────────────────────────────────────────
@@ -580,7 +584,9 @@ public static class DvdIfoWriter
 
     /// <summary>
     /// Writes N separate PGCs with 1 program/cell each (multi-title topology).
-    /// Each PGC is its own title; >>| has no next chapter.
+    /// Each PGC is its own title, so >>| leaves the title. Depending on the player, it then follows
+    /// next_pgc_nr or runs the post-command, so both lead to the next video. If a video that plays
+    /// to its end should return to the menu instead, a cell command does that: skipping bypasses it.
     /// </summary>
     private static void WriteMultiTitlePgcs(
         Span<byte> pgcit, int pgcDataOffset, int pgcLen,
@@ -590,7 +596,7 @@ public static class DvdIfoWriter
         TitleEndBehavior endOfVideoAction, TitleEndBehavior nextChapterAction,
         IReadOnlyList<MenuPage>? menuPages,
         VideoStandard standard,
-        int cmdTblLen, int progMapLen)
+        int cmdTblLen, int progMapLen, int nCellCmds)
     {
         for (var i = 0; i < videoCount; i++)
         {
@@ -626,9 +632,10 @@ public static class DvdIfoWriter
             Write16(pgc, cmdOff + 2, 1);                       // nr_of_post = 1
             Write16(pgc, cmdOff + 6, (ushort)(cmdTblLen - 1)); // end_address
 
-            if (i < videoCount - 1 && (endOfVideoAction == TitleEndBehavior.PlayNextVideo || menuPages is null))
+            if (i < videoCount - 1 &&
+                (endOfVideoAction == TitleEndBehavior.PlayNextVideo || nCellCmds > 0 || menuPages is null))
             {
-                // LinkPGCN(next) — chain to next PGC within this VTS on end-of-playback.
+                // LinkPGCN(next) — chain to next PGC within this VTS.
                 pgc[cmdOff + 8] = 0x20;
                 pgc[cmdOff + 9] = 0x04;
                 pgc[cmdOff + 15] = (byte)(i + 2);
@@ -648,10 +655,21 @@ public static class DvdIfoWriter
                 pgc[cmdOff + 9] = 0x01;
             }
 
+            if (nCellCmds > 0)
+            {
+                // Cell command: CallSS VTSM root when the video has played to its end
+                Write16(pgc, cmdOff + 4, 1);                   // nr_of_cell
+                pgc[cmdOff + 16] = 0x30;
+                pgc[cmdOff + 17] = 0x08;
+                pgc[cmdOff + 20] = 0x01;
+                pgc[cmdOff + 21] = 0x83;
+            }
+
             pgc[mapOff] = 1;
 
             var c = pgc.Slice(cpbOff, 24);
             c[0] = 0x02; // STC_discontinuity: each PGC plays a different VOB with its own SCR timeline
+            c[3] = (byte)nCellCmds; // cell_cmd_nr (0 = none)
             DvdTime.WriteBcd(c[4..], durations[i], standard);
             var lastSector = (uint)(vobStart[i] + vobSectors[i] - 1);
             Write32(c, 8, (uint)vobStart[i]);

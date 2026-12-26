@@ -801,7 +801,8 @@ public sealed class DvdAuthoringIntegrationTests : IDisposable
     [Fact]
     public async Task MenuBinary_single_channel_multi_chapter_structure()
     {
-        // GoToMenu topology: 2 PGCs, 1 program/cell each, post-commands return to menu.
+        // GoToMenu topology: 2 PGCs, 1 program/cell each. Playing to the end runs the cell command
+        // (menu), while skipping runs the post-command or follows next_pgc_nr (next video).
         var authored = await AuthorSingleChannelMenuDvd();
         if (authored is null) return;
         var (videoTs, vtsIfo, vmgIfo) = authored.Value;
@@ -820,12 +821,19 @@ public sealed class DvdAuthoringIntegrationTests : IDisposable
             Assert.Equal(1, vtsIfo[pgcAbs + 0x02]); // nr_of_programs = 1
             Assert.Equal(1, vtsIfo[pgcAbs + 0x03]); // nr_of_cells = 1
 
-            // Post-command: CallSS VTSM root
-            var cmdOff = BinaryPrimitives.ReadUInt16BigEndian(vtsIfo.AsSpan(pgcAbs + 0xE4));
-            var postCmdAbs = pgcAbs + cmdOff + 8;
-            Assert.Equal(0x30, vtsIfo[postCmdAbs]);
-            Assert.Equal(0x08, vtsIfo[postCmdAbs + 1]);
-            Assert.Equal(0x83, vtsIfo[postCmdAbs + 5]);
+            byte[] callMenu = [0x30, 0x08, 0, 0, 0x01, 0x83, 0, 0];
+            byte[] linkSecondVideo = [0x20, 0x04, 0, 0, 0, 0, 0, 2];
+            var cmdAbs = pgcAbs + BinaryPrimitives.ReadUInt16BigEndian(vtsIfo.AsSpan(pgcAbs + 0xE4));
+            Assert.Equal(1, BinaryPrimitives.ReadUInt16BigEndian(vtsIfo.AsSpan(cmdAbs + 2))); // post-commands
+            Assert.Equal(1, BinaryPrimitives.ReadUInt16BigEndian(vtsIfo.AsSpan(cmdAbs + 4))); // cell commands
+            Assert.Equal(i == 0 ? linkSecondVideo : callMenu, vtsIfo.AsSpan(cmdAbs + 8, 8).ToArray());
+            Assert.Equal(callMenu, vtsIfo.AsSpan(cmdAbs + 16, 8).ToArray());
+
+            var cellAbs = pgcAbs + BinaryPrimitives.ReadUInt16BigEndian(vtsIfo.AsSpan(pgcAbs + 0xE8));
+            Assert.Equal(1, vtsIfo[cellAbs + 3]); // the cell runs cell command 1
+
+            Assert.Equal(i == 0 ? 2 : 0, BinaryPrimitives.ReadUInt16BigEndian(vtsIfo.AsSpan(pgcAbs + 0x9C)));
+            Assert.Equal(i == 0 ? 0 : 1, BinaryPrimitives.ReadUInt16BigEndian(vtsIfo.AsSpan(pgcAbs + 0x9E)));
         }
     }
 
