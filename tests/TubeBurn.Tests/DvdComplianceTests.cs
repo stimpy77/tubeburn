@@ -81,6 +81,31 @@ public sealed class DvdComplianceTests : IDisposable
         Assert.Equal(0u, U32(ifo, 0x22)); // title set category: unspecified
     }
 
+    [Theory]
+    [InlineData(2, DvdAspectRatio.Wide16x9, 0x4300, "4:3")]
+    [InlineData(3, DvdAspectRatio.Standard4x3, 0x4C00, "16:9")] // a 4:3 source widened with blurred sides
+    public async Task Disc_declares_the_shape_of_the_encoded_video(int code, DvdAspectRatio source, int expected, string expectedName)
+    {
+        Directory.CreateDirectory(_dir);
+        var bytes = await File.ReadAllBytesAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "media", "test-video-1.mpg"));
+        for (var i = 0; i + 7 < bytes.Length; i++)
+        {
+            if (bytes.AsSpan(i, 4).SequenceEqual(new byte[] { 0, 0, 1, 0xB3 }))
+                bytes[i + 7] = (byte)(code << 4 | bytes[i + 7] & 0x0F);
+        }
+        var path = Path.Combine(_dir, "video.mpg");
+        await File.WriteAllBytesAsync(path, bytes);
+        var project = new TubeBurnProject("P", new ProjectSettings(VideoStandard.Ntsc, DiscMediaKind.Dvd5, 8, _dir),
+            [new ChannelProject("C", "", "", [new VideoSource("", "V", "", TimeSpan.FromSeconds(2), path, path, AspectRatio: source)])]);
+
+        await new NativeAuthoringPipeline().AuthorAsync(new DvdBuildRequest(project, _dir), CancellationToken.None);
+        var ifo = await File.ReadAllBytesAsync(Directory.GetFiles(_dir, "VTS_01_0.IFO", SearchOption.AllDirectories).Single());
+        Assert.Equal(expected, U16(ifo, 0x200));
+
+        var xml = await File.ReadAllTextAsync(new TubeBurn.Infrastructure.DvdauthorProjectFileWriter().Write(project, Path.Combine(_dir, "x")));
+        Assert.Contains($"aspect=\"{expectedName}\"", xml);
+    }
+
     [Fact]
     public void Menu_ifo_enables_highlights_and_lists_menu_cells()
     {

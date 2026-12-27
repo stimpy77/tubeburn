@@ -1,5 +1,6 @@
 using System.Xml.Linq;
 using TubeBurn.Domain;
+using TubeBurn.DvdAuthoring;
 
 namespace TubeBurn.Infrastructure;
 
@@ -17,7 +18,7 @@ public sealed class DvdauthorProjectFileWriter
 
         var xmlPath = Path.Combine(workingDirectory, "project.xml");
 
-        var firstAspect = project.Videos.FirstOrDefault()?.AspectRatio ?? DvdAspectRatio.Wide16x9;
+        var firstAspect = Mpeg2AspectReader.ReadFirst(project.Videos);
         var aspectStr = firstAspect == DvdAspectRatio.Standard4x3 ? "4:3" : "16:9";
         var titles = new XElement("titles",
             new XElement(

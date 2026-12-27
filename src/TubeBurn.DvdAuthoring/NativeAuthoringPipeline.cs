@@ -120,7 +120,7 @@ public sealed class NativeAuthoringPipeline : IDvdAuthoringBackend
 
         await ConcatenateTitleVobs(tempVobPaths, videoTsDirectory, "VTS_01", cancellationToken);
 
-        var channelAspect = request.Project.Videos.FirstOrDefault()?.AspectRatio ?? DvdAspectRatio.Wide16x9;
+        var channelAspect = Mpeg2AspectReader.ReadFirst(request.Project.Videos);
         var vtsIfo = DvdIfoWriter.WriteVtsIfo(standard, vobFileSizes, vobDurationsPts, allVobuSectorOffsets,
             aspectRatio: channelAspect, vobuStartPts: allVobuStartPts);
         await File.WriteAllBytesAsync(Path.Combine(videoTsDirectory, "VTS_01_0.IFO"), vtsIfo, cancellationToken);
@@ -245,7 +245,7 @@ public sealed class NativeAuthoringPipeline : IDvdAuthoringBackend
             await ConcatenateTitleVobs(tempVobPaths, videoTsDirectory, vtsTag, cancellationToken);
 
             // Write VTS IFO with menu support — aspect ratio from channel's videos
-            var channelAspect = channel.Videos.FirstOrDefault()?.AspectRatio ?? DvdAspectRatio.Wide16x9;
+            var channelAspect = Mpeg2AspectReader.ReadFirst(channel.Videos);
             var vtsIfo = DvdIfoWriter.WriteVtsIfo(
                 standard, vobFileSizes, vobDurationsPts, allVobuSectorOffsets,
                 menuPages: videoMenuPages.Count > 0 ? videoMenuPages : null,
