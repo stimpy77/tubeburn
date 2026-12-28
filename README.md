@@ -86,6 +86,15 @@ Both authoring backends work on macOS:
 
 "Burn with" is **Native (drutil)** on macOS. It burns `tubeburn.iso` at the selected speed, verifies it, and ejects the disc.
 
+## Download
+
+The [latest release](https://github.com/stimpy77/tubeburn/releases/latest) has TubeBurn for macOS and Windows, with .NET included. Install the tools under [Requirements](#requirements) first (you don't need the .NET SDK). To run it on Linux, build it from source.
+
+The app isn't signed by Apple or Microsoft, so the system warns you the first time:
+
+- **macOS** — Open TubeBurn once and close the warning, then go to System Settings → Privacy & Security and choose **Open Anyway**.
+- **Windows** — Choose **More info**, then **Run anyway**.
+
 ## Getting Started
 
 ```bash

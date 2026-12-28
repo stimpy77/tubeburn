@@ -11,6 +11,7 @@ class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        AddHomebrewToPath();
         var logPath = AppLog.Initialize();
         AppLog.Info($"App starting. Log file: {logPath}");
 
@@ -41,4 +42,14 @@ class Program
             .UsePlatformDetect()
             .WithInterFont()
             .LogToTrace();
+
+    /// <summary>An app opened from Finder doesn't get the shell's PATH, where yt-dlp looks for ffmpeg and deno.</summary>
+    private static void AddHomebrewToPath()
+    {
+        if (!OperatingSystem.IsMacOS())
+            return;
+        var path = Environment.GetEnvironmentVariable("PATH") ?? "/usr/bin:/bin:/usr/sbin:/sbin";
+        var missing = new[] { "/opt/homebrew/bin", "/usr/local/bin" }.Except(path.Split(':'));
+        Environment.SetEnvironmentVariable("PATH", string.Join(':', missing.Prepend(path)));
+    }
 }

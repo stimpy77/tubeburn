@@ -31,6 +31,9 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _buildCts;
     private string? _redoStartStage;
     internal readonly SemaphoreSlim _saving = new(1, 1);
+    private bool _isAskingToSave;
+    private bool _isClosing;
+    private bool _mayClose;
 
     public MainWindow()
     {
@@ -56,6 +59,45 @@ public partial class MainWindow : Window
     }
 
     private MainWindowViewModel ViewModel => (MainWindowViewModel)DataContext!;
+
+    protected override void OnClosing(WindowClosingEventArgs e)
+    {
+        base.OnClosing(e);
+        if (e.Cancel || _mayClose || DataContext is not MainWindowViewModel)
+            return;
+        FinishTypingName();
+        if (!ViewModel.IsEdited && _saving.CurrentCount > 0)
+            return;
+        e.Cancel = true; // closed again once the question is answered or the file is written
+        if (!_isClosing)
+            _ = CloseWhenSavedAsync();
+    }
+
+    private async Task CloseWhenSavedAsync()
+    {
+        _isClosing = true; // two of these would wait for each other
+        try
+        {
+            do
+            {
+                // Every save that was asked for is finished first, also those that are still waiting.
+                while (_saving.CurrentCount == 0)
+                {
+                    await _saving.WaitAsync();
+                    _saving.Release();
+                }
+                if (!await MayLeaveProjectAsync())
+                    return;
+            }
+            while (_saving.CurrentCount == 0);
+        }
+        finally
+        {
+            _isClosing = false;
+        }
+        _mayClose = true;
+        Close();
+    }
 
     protected override void OnClosed(EventArgs e)
     {
@@ -334,26 +376,40 @@ public partial class MainWindow : Window
 
     private async void OnNewProjectClick(object? sender, RoutedEventArgs e)
     {
-        if (IsStillSaving())
+        if (IsStillSaving() || !await MayLeaveProjectAsync())
             return;
-        FinishTypingName();
-        var number = ViewModel.ProjectNumber;
-        if (ViewModel.IsEdited)
-        {
-            var answer = await new SaveChangesWindow(ViewModel.ProjectName).ShowDialog<SaveChangesAnswer>(this);
-            if (answer == SaveChangesAnswer.Save)
-            {
-                await SaveProjectAsync();
-                FinishTypingName();
-            }
-            if (answer == SaveChangesAnswer.Cancel || ViewModel.ProjectNumber != number || answer == SaveChangesAnswer.Save && ViewModel.IsEdited)
-                return; // the last when saving failed or was called off
-        }
         if (IsLockedByBuild())
             return;
         ViewModel.StartNewProject();
         ViewModel.SetToolStatuses(_toolDiscoveryService.Discover(ViewModel.BuildProject().Settings));
         (_preparedMedia, _preparedFiles, _disc, _burnFailed) = (null, null, null, false);
+    }
+
+    /// <summary>Asks what to do with unsaved changes, if there are any. False when the project has to stay open.</summary>
+    private async Task<bool> MayLeaveProjectAsync()
+    {
+        if (_isAskingToSave)
+            return false;
+        FinishTypingName();
+        if (!ViewModel.IsEdited)
+            return true;
+        _isAskingToSave = true;
+        try
+        {
+            var number = ViewModel.ProjectNumber;
+            var answer = await new SaveChangesWindow(ViewModel.ProjectName).ShowDialog<SaveChangesAnswer>(this);
+            if (ViewModel.ProjectNumber != number)
+                return false; // the answer was about another project
+            if (answer != SaveChangesAnswer.Save)
+                return answer == SaveChangesAnswer.Discard;
+            await SaveProjectAsync();
+            FinishTypingName();
+            return ViewModel.ProjectNumber == number && !ViewModel.IsEdited; // still edited when saving failed or was called off
+        }
+        finally
+        {
+            _isAskingToSave = false;
+        }
     }
 
     /// <summary>A name that is still being typed counts too.</summary>
@@ -370,6 +426,9 @@ public partial class MainWindow : Window
             ViewModel.Notify("Open file dialog is not available on this platform.");
             return;
         }
+
+        if (IsStillSaving() || !await MayLeaveProjectAsync())
+            return;
 
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {

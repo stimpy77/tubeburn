@@ -195,7 +195,7 @@ public sealed class SubmenuTests
         window.MouseDown(Middle(title), MouseButton.Left);
         window.MouseUp(Middle(title), MouseButton.Left);
         Assert.True(title.IsFocused);
-        window.Close();
+        CloseWithoutSaving(window);
     }
 
     [AvaloniaFact]
@@ -244,6 +244,109 @@ public sealed class SubmenuTests
         model.StartNewProject();
         Assert.Equal(fresh, Values(model));
         Assert.False(model.IsEdited);
+    }
+
+    private static void CloseWithoutSaving(Window window)
+    {
+        ((MainWindowViewModel)window.DataContext!).MarkSaved();
+        window.Close();
+        Assert.False(window.IsVisible);
+    }
+
+    [AvaloniaFact]
+    public async Task Closing_and_opening_ask_about_unsaved_changes()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"tubeburn-{Guid.NewGuid():N}.json");
+        try
+        {
+            var (window, model) = Show();
+            CloseWithoutSaving(window); // nothing to lose, so nothing to ask
+
+            (window, model) = Show();
+            model.ProjectName = "Changed";
+            window.Close();
+            window.Close(); // asks once
+            await AnswerAsync(window, "CancelButton");
+            Assert.True(window.IsVisible && model.IsEdited);
+
+            // An answer about a project that was replaced meanwhile does nothing.
+            window.Close();
+            model.LoadProject(TwoChannels());
+            model.ProjectName = "Another";
+            await AnswerAsync(window, "SaveButton");
+            Assert.True(window.IsVisible && model.IsEdited && !File.Exists(path));
+            model.ProjectName = "Changed";
+
+            window.Close();
+            await AnswerAsync(window, "SaveButton");
+            for (var i = 0; i < 100 && window.IsVisible; i++)
+                await Task.Delay(20);
+            Assert.False(window.IsVisible);
+            Assert.Equal("Changed", (await new ProjectFileService().LoadAsync(path)).Name);
+
+            (window, model) = Show();
+            model.ProjectName = "Unwanted";
+            window.Close();
+            await AnswerAsync(window, "DiscardButton");
+            Assert.False(window.IsVisible);
+            Assert.Equal("Changed", (await new ProjectFileService().LoadAsync(path)).Name);
+
+            // Without a file to write to, the window has to stay open.
+            (window, model) = Show();
+            model.ProjectPath = Path.Combine(path, "not-a-folder", "x.json");
+            model.ProjectName = "Can't be saved";
+            window.Close();
+            await AnswerAsync(window, "SaveButton");
+            for (var i = 0; i < 100 && window._saving.CurrentCount == 0; i++)
+                await Task.Delay(20);
+            await Task.Delay(50);
+            Assert.True(window.IsVisible && model.IsEdited);
+            CloseWithoutSaving(window);
+
+            // Saves that are running or waiting are finished first.
+            (window, model) = Show();
+            await window._saving.WaitAsync();
+            window.Close();
+            window.Close();
+            Assert.True(window.IsVisible);
+            model.ProjectName = "Last";
+            window.FindControl<Button>("SaveProjectButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            window._saving.Release();
+            for (var i = 0; i < 100 && window.IsVisible; i++)
+                await Task.Delay(20);
+            if (window.IsVisible)
+            {
+                // The close was asked for before that save, so it may ask as well.
+                await AnswerAsync(window, "SaveButton");
+                for (var i = 0; i < 100 && window.IsVisible; i++)
+                    await Task.Delay(20);
+            }
+            Assert.False(window.IsVisible);
+            Assert.Equal("Last", (await new ProjectFileService().LoadAsync(path)).Name);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+
+        (MainWindow, MainWindowViewModel) Show()
+        {
+            var model = new MainWindowViewModel();
+            model.LoadProject(TwoChannels());
+            model.ProjectPath = path;
+            model.MarkSaved();
+            var window = new MainWindow { DataContext = model };
+            window.Show();
+            return (window, model);
+        }
+
+        static async Task AnswerAsync(MainWindow window, string button)
+        {
+            await Task.Yield();
+            Assert.Single(window.OwnedWindows).FindControl<Button>(button)!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Task.Delay(20);
+            Assert.Empty(window.OwnedWindows);
+        }
     }
 
     [AvaloniaFact]
@@ -329,7 +432,7 @@ public sealed class SubmenuTests
             ClickNew();
             Assert.Empty(window.OwnedWindows);
             AssertNew();
-            window.Close();
+            CloseWithoutSaving(window);
 
             void ClickNew() => window.FindControl<Button>("NewProjectButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
@@ -504,7 +607,7 @@ public sealed class SubmenuTests
         window.KeyPressQwerty(PhysicalKey.Enter, RawInputModifiers.None);
         Assert.Equal(["https://vimeo.com/1", "https://vimeo.com/2"], model.Queue.Select(item => item.Url));
         Assert.True(string.IsNullOrEmpty(box.Text));
-        window.Close();
+        CloseWithoutSaving(window);
     }
 
     [AvaloniaFact]
@@ -867,7 +970,7 @@ public sealed class SubmenuTests
         Assert.True(model.BuildProject().Settings is { ForceWidescreen: true, NormalizeResolution: true });
         model.NarrowVideoChoice = model.NarrowVideoChoices[1];
         Assert.True(model.BuildProject().Settings is { ForceWidescreen: false, NormalizeResolution: true });
-        window.Close();
+        CloseWithoutSaving(window);
     }
 
     /// <summary>Upright, silent and wide files from this computer, without yt-dlp. Needs ffmpeg; passes trivially without.</summary>
