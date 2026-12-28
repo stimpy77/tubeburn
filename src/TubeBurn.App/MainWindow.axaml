@@ -2,619 +2,721 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-        xmlns:viewModels="using:TubeBurn.App.ViewModels"
-        x:DataType="viewModels:MainWindowViewModel"
+        xmlns:vm="using:TubeBurn.App.ViewModels"
+        xmlns:app="using:TubeBurn.App"
+        x:DataType="vm:MainWindowViewModel"
         mc:Ignorable="d"
-        d:DesignWidth="1280"
-        d:DesignHeight="820"
+        d:DesignWidth="1440"
+        d:DesignHeight="900"
         x:Class="TubeBurn.App.MainWindow"
         Title="{Binding Title}"
-        MinWidth="1160"
-        MinHeight="760"
-        Background="#0B1020"
+        Icon="/Assets/tubeburn.ico"
+        Width="1440"
+        Height="900"
+        MinWidth="1200"
+        MinHeight="720"
+        Background="#141312"
+        Foreground="#F3EFEA"
+        FontSize="14"
+        DragDrop.AllowDrop="True"
+        KeyDown="OnWindowKeyDown"
+        PointerPressed="OnWindowPointerPressed"
         ExtendClientAreaToDecorationsHint="True">
     <Window.Styles>
-        <Style Selector="Border.card">
-            <Setter Property="Background" Value="#151C31" />
-            <Setter Property="BorderBrush" Value="#24304D" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="CornerRadius" Value="18" />
-            <Setter Property="Padding" Value="18" />
+        <Style Selector="TextBlock.muted">
+            <Setter Property="Foreground" Value="#ABA39A" />
+            <Setter Property="FontSize" Value="13" />
         </Style>
-        <Style Selector="Border.heroCard">
-            <Setter Property="Background">
-                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                    <GradientStop Color="#1B2442" Offset="0" />
-                    <GradientStop Color="#251733" Offset="0.55" />
-                    <GradientStop Color="#422141" Offset="1" />
-                </LinearGradientBrush>
-            </Setter>
-            <Setter Property="BorderBrush" Value="#38476E" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="CornerRadius" Value="24" />
-            <Setter Property="Padding" Value="24" />
+        <Style Selector="TextBlock.heading">
+            <Setter Property="FontWeight" Value="SemiBold" />
         </Style>
-        <Style Selector="Border.metricCard">
-            <Setter Property="Background" Value="#11192D" />
-            <Setter Property="BorderBrush" Value="#24304D" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="CornerRadius" Value="16" />
-            <Setter Property="Padding" Value="16" />
+        <Style Selector="TextBlock.label">
+            <Setter Property="Foreground" Value="#C9C1B8" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="VerticalAlignment" Value="Center" />
         </Style>
-        <Style Selector="Border.queueItem">
-            <Setter Property="Background" Value="#10172A" />
-            <Setter Property="BorderBrush" Value="#212B46" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="CornerRadius" Value="14" />
-            <Setter Property="Padding" Value="14" />
-        </Style>
-        <Style Selector="Border.pill">
-            <Setter Property="Background" Value="#1D2741" />
-            <Setter Property="BorderBrush" Value="#2E3D63" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="CornerRadius" Value="999" />
-            <Setter Property="Padding" Value="10,4" />
-        </Style>
-        <!-- Stage row: redo button hidden by default, revealed on hover when redoable -->
-        <Style Selector="Border.stageRow Button.redoBtn">
+        <Style Selector="Window.narrow TextBlock.wideOnly">
             <Setter Property="IsVisible" Value="False" />
         </Style>
-        <Style Selector="Border.stageRow.redoable:pointerover Button.redoBtn">
-            <Setter Property="IsVisible" Value="True" />
+
+        <Style Selector="Button">
+            <Setter Property="Background" Value="#2A2725" />
+            <Setter Property="Foreground" Value="#F3EFEA" />
+            <Setter Property="CornerRadius" Value="7" />
+            <Setter Property="Padding" Value="13,8" />
         </Style>
-        <Style Selector="Border.stageRow.redoable:pointerover TextBlock.stageState">
-            <Setter Property="IsVisible" Value="False" />
+        <Style Selector="Button:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="#3A3632" />
+            <Setter Property="Foreground" Value="#FFFFFF" />
         </Style>
-        <!-- Stage row: retry button always visible when retryable -->
-        <Style Selector="Border.stageRow.retryable Button.redoBtn">
-            <Setter Property="IsVisible" Value="True" />
+        <Style Selector="Button:disabled /template/ ContentPresenter">
+            <Setter Property="Background" Value="#211F1D" />
+            <Setter Property="Foreground" Value="#7A736C" />
         </Style>
-        <Style Selector="Border.stageRow.retryable TextBlock.stageState">
-            <Setter Property="IsVisible" Value="False" />
+        <Style Selector="Button.quiet:disabled /template/ ContentPresenter, Button.link:disabled /template/ ContentPresenter, Button.more:disabled /template/ ContentPresenter">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="#6A635C" />
         </Style>
         <Style Selector="Button.primary">
             <Setter Property="Background" Value="#FF6A3D" />
-            <Setter Property="Foreground" Value="White" />
-            <Setter Property="BorderBrush" Value="#FF6A3D" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="CornerRadius" Value="12" />
-            <Setter Property="Padding" Value="16,12" />
+            <Setter Property="Foreground" Value="#1A0C06" />
+            <Setter Property="FontWeight" Value="SemiBold" />
         </Style>
-        <Style Selector="Button.secondary">
-            <Setter Property="Background" Value="#1A2238" />
-            <Setter Property="Foreground" Value="#E5E7EB" />
-            <Setter Property="BorderBrush" Value="#33415F" />
+        <Style Selector="Button.primary:pointerover /template/ ContentPresenter">
+            <Setter Property="Background" Value="#FF8059" />
+            <Setter Property="Foreground" Value="#1A0C06" />
+        </Style>
+        <Style Selector="Button.quiet">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="#D8D0C7" />
+        </Style>
+        <Style Selector="Button.small">
+            <Setter Property="Padding" Value="9,3" />
+            <Setter Property="FontSize" Value="13" />
+        </Style>
+        <Style Selector="Button.link">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="#FF8F6B" />
+            <Setter Property="Padding" Value="5,2" />
+            <Setter Property="FontSize" Value="13" />
+        </Style>
+        <Style Selector="Button.more">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="#ABA39A" />
+            <Setter Property="FontSize" Value="16" />
+            <Setter Property="Width" Value="32" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+
+        <Style Selector="TextBox">
+            <Setter Property="CornerRadius" Value="7" />
+        </Style>
+        <!-- A name that can be changed where it stands. -->
+        <Style Selector="TextBox.name">
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Padding" Value="6,2,9,2" />
+            <Setter Property="Margin" Value="-7,0,0,0" />
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="HorizontalAlignment" Value="Left" />
+        </Style>
+        <Style Selector="TextBox.name /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="CornerRadius" Value="12" />
-            <Setter Property="Padding" Value="16,12" />
         </Style>
-        <Style Selector="TextBlock.eyebrow">
-            <Setter Property="Foreground" Value="#9FB0D8" />
-            <Setter Property="FontSize" Value="12" />
-            <Setter Property="FontWeight" Value="SemiBold" />
+        <Style Selector="TextBox.name /template/ TextPresenter">
+            <Setter Property="Margin" Value="0,0,3,0" />
         </Style>
-        <Style Selector="TextBlock.sectionTitle">
-            <Setter Property="FontSize" Value="18" />
-            <Setter Property="FontWeight" Value="SemiBold" />
+        <Style Selector="TextBox.name:pointerover /template/ Border#PART_BorderElement">
+            <Setter Property="BorderBrush" Value="#5A534C" />
         </Style>
-        <Style Selector="TextBlock.muted">
-            <Setter Property="Foreground" Value="#A9B4CC" />
+        <Style Selector="TextBox.name:focus /template/ Border#PART_BorderElement">
+            <Setter Property="Background" Value="#100F0E" />
+            <Setter Property="BorderBrush" Value="#FF6A3D" />
         </Style>
-        <Style Selector="TextBox.inputArea">
-            <Setter Property="MinHeight" Value="132" />
-            <Setter Property="TextWrapping" Value="Wrap" />
-            <Setter Property="AcceptsReturn" Value="True" />
+
+        <Style Selector="StackPanel.settings ComboBox, ComboBox.compact">
+            <Setter Property="Background" Value="#2A2725" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="MinHeight" Value="28" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Padding" Value="10,0,0,0" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="StackPanel.settings TextBox">
+            <Setter Property="MinHeight" Value="28" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Padding" Value="9,4" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="StackPanel.settings Grid.row">
+            <Setter Property="Height" Value="33" />
+        </Style>
+        <Style Selector="CheckBox">
+            <Setter Property="MinHeight" Value="0" />
+        </Style>
+
+        <Style Selector="Border.choices">
+            <Setter Property="Background" Value="#211F1D" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="3" />
+        </Style>
+        <Style Selector="RadioButton.choice">
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="Padding" Value="4,7" />
+            <Setter Property="Foreground" Value="#D8D0C7" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border x:Name="Back" Background="Transparent" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                        <ContentPresenter Content="{TemplateBinding Content}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="RadioButton.choice:pointerover /template/ Border#Back">
+            <Setter Property="Background" Value="#2E2B28" />
+        </Style>
+        <Style Selector="RadioButton.choice:checked">
+            <Setter Property="Foreground" Value="#FFFFFF" />
+        </Style>
+        <Style Selector="RadioButton.choice:checked /template/ Border#Back">
+            <Setter Property="Background" Value="#4A443F" />
+        </Style>
+
+        <Style Selector="ProgressBar:horizontal">
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="CornerRadius" Value="3" />
+            <Setter Property="Background" Value="#35312D" />
+        </Style>
+
+        <Style Selector="ProgressBar.finished">
+            <Setter Property="Foreground" Value="#5FB7A6" />
+        </Style>
+
+        <Style Selector="Border.submenu">
+            <Setter Property="Background" Value="#242120" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="2,1,1,1" />
+        </Style>
+        <Style Selector="Border.submenu.previewed">
+            <Setter Property="Background" Value="#302B28" />
+        </Style>
+        <Style Selector="Border.submenu.target, Border.video.target">
+            <Setter Property="BorderBrush" Value="#FF6A3D" />
+        </Style>
+        <Style Selector="Border.video">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0,2,0,0" />
+        </Style>
+        <Style Selector="Border.video:pointerover">
+            <Setter Property="Background" Value="#211E1C" />
+        </Style>
+        <Style Selector="Border.video.dragged">
+            <Setter Property="Opacity" Value="0.45" />
+        </Style>
+        <Style Selector="TextBlock.grip">
+            <Setter Property="Text" Value="&#x2807;" />
+            <Setter Property="FontSize" Value="16" />
+            <Setter Property="Foreground" Value="#7A726A" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Width" Value="22" />
+            <Setter Property="Padding" Value="2,4" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Cursor" Value="SizeAll" />
+            <Setter Property="ToolTip.Tip" Value="Drag to move" />
+        </Style>
+        <Style Selector="TextBlock.problem">
+            <Setter Property="Foreground" Value="#FF8B80" />
         </Style>
     </Window.Styles>
 
-    <Border Padding="24" Background="#0B1020"
-            PointerPressed="OnWindowDragStripPointerPressed">
-        <ScrollViewer x:Name="MainScrollViewer">
-                <StackPanel Spacing="20">
-                <Border Classes="heroCard">
-                    <Grid ColumnDefinitions="2.2*,1*" ColumnSpacing="20">
-                        <StackPanel Spacing="10">
-                            <TextBlock Classes="eyebrow" Text="PHASE 1 WORKFLOW" />
-                            <TextBlock FontSize="34" FontWeight="Bold" Text="{Binding Title}" />
-                            <TextBlock FontSize="16" MaxWidth="720" TextWrapping="Wrap" Text="{Binding Subtitle}" />
-                            <WrapPanel Margin="0,6,0,0" ItemWidth="220">
-                                <Border Classes="pill" Margin="0,0,8,8">
-                                    <TextBlock Text="{Binding ProjectSummary}" />
-                                </Border>
-                                <Border Classes="pill" Margin="0,0,8,8">
-                                    <TextBlock Text="{Binding BuildStatus}" />
-                                </Border>
-                                <Border Classes="pill" Margin="0,0,8,8">
-                                    <TextBlock Text="{Binding BackendSummary}" />
-                                </Border>
-                            </WrapPanel>
-                            <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,8,0,0">
-                                <Button x:Name="BuildAndBurnButton" Classes="primary" Click="OnBuildAndBurnClick"
-                                        Content="{Binding BurnEnabled, Converter={x:Static viewModels:BurnButtonLabelConverter.Instance}}"
-                                        IsVisible="{Binding !IsBusy}" />
-                                <Button x:Name="StopBuildButton" Classes="primary" Click="OnStopBuildClick"
-                                        Content="Stop" IsVisible="{Binding IsBusy}"
-                                        Background="#EF4444" />
-                                <CheckBox IsChecked="{Binding BurnEnabled}" Content="Burn to disc" VerticalAlignment="Center" />
-                                <CheckBox IsChecked="{Binding EjectAfterBurn}" Content="Eject after burn" VerticalAlignment="Center"
-                                          IsVisible="{Binding BurnEnabled}" />
-                                <Button x:Name="DiscoverToolsButton" Classes="secondary" Click="OnDiscoverToolsClick" Content="Discover Tools" />
-                                <Button x:Name="SaveProjectButton" Classes="secondary" Click="OnSaveProjectClick" Content="Save Project" />
-                                <Button x:Name="LoadProjectButton" Classes="secondary" Click="OnLoadProjectClick" Content="Load Project" />
-                            </StackPanel>
-                        </StackPanel>
+    <Window.Resources>
+        <SolidColorBrush x:Key="TextControlBackground">#100F0E</SolidColorBrush>
+        <SolidColorBrush x:Key="TextControlBackgroundPointerOver">#100F0E</SolidColorBrush>
+        <SolidColorBrush x:Key="TextControlBackgroundFocused">#100F0E</SolidColorBrush>
+        <SolidColorBrush x:Key="TextControlBackgroundDisabled">#171615</SolidColorBrush>
+        <SolidColorBrush x:Key="TextControlBorderBrushDisabled">#2B2826</SolidColorBrush>
+        <SolidColorBrush x:Key="ComboBoxBackgroundDisabled">#201E1C</SolidColorBrush>
+        <SolidColorBrush x:Key="ComboBoxBorderBrushDisabled">#201E1C</SolidColorBrush>
+        <SolidColorBrush x:Key="TextControlBorderBrush">#4A443F</SolidColorBrush>
+        <SolidColorBrush x:Key="TextControlBorderBrushPointerOver">#6A625A</SolidColorBrush>
+        <SolidColorBrush x:Key="TextControlBorderBrushFocused">#FF6A3D</SolidColorBrush>
+        <StreamGeometry x:Key="PencilIcon">M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z</StreamGeometry>
 
-                        <StackPanel Grid.Column="1" Spacing="12">
-                            <TextBlock Classes="eyebrow" Text="PIPELINE HEALTH" />
-                            <TextBlock FontSize="24" FontWeight="Bold" Text="{Binding OverallProgress, StringFormat={}{0:0}%}" />
-                            <ProgressBar Minimum="0" Maximum="100" Value="{Binding OverallProgress}" Height="10" />
-                            <TextBlock Classes="muted" Text="{Binding CurrentStage}" />
-                            <ItemsControl ItemsSource="{Binding RecentActivity}">
+        <!-- A submenu's name and what can be done with it; the same in both views. -->
+        <DataTemplate x:Key="SubmenuHeader" x:DataType="vm:SubmenuGroup">
+            <Border Classes="submenu" Classes.previewed="{Binding IsPreviewed}" Classes.target="{Binding IsDropTarget}"
+                    CornerRadius="6" Padding="12,4,2,4" Margin="6,6,6,0" PointerPressed="OnSubmenuPressed">
+                <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto">
+                    <Border Width="8" Height="8" CornerRadius="4" Background="{Binding Tint}" Margin="0,0,14,0" VerticalAlignment="Center" />
+                    <TextBox Grid.Column="1" Classes="name" FontSize="15" FontWeight="SemiBold" MaxWidth="260"
+                             Text="{Binding Name, Mode=TwoWay}"
+                             IsReadOnly="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).IsBusy}" AutomationProperties.Name="Submenu name" ToolTip.Tip="Click to rename this submenu"
+                             GotFocus="OnSubmenuNameFocused" LostFocus="OnSubmenuNameLostFocus" KeyDown="OnNameKeyDown" />
+                    <Button Grid.Column="2" Classes="more" Width="26" Click="OnRenameSubmenuClick" IsEnabled="{Binding !$parent[Window].((vm:MainWindowViewModel)DataContext).IsBusy}" ToolTip.Tip="Rename"
+                            AutomationProperties.Name="Rename submenu">
+                        <PathIcon Data="{StaticResource PencilIcon}" Width="12" Height="12" Foreground="#ABA39A" />
+                    </Button>
+                    <StackPanel Grid.Column="3" Orientation="Horizontal" ClipToBounds="True">
+                        <TextBlock Classes="muted" Text="{Binding KindLabel}" VerticalAlignment="Center" Margin="4,0,0,0"
+                                   IsVisible="{Binding !IsRenamed}" />
+                        <Button Classes="link" Content="Reset name" Click="OnResetSubmenuNameClick" IsEnabled="{Binding !$parent[Window].((vm:MainWindowViewModel)DataContext).IsBusy}" VerticalAlignment="Center"
+                                IsVisible="{Binding IsRenamed}" ToolTip.Tip="{Binding ResetTip}" />
+                    </StackPanel>
+                    <TextBlock Grid.Column="4" Classes="muted" Text="{Binding Summary}" VerticalAlignment="Center" Margin="8,0" />
+                    <Button Grid.Column="5" Classes="more" Content="&#x22EF;" Click="OnSubmenuMenuClick"
+                            AutomationProperties.Name="Submenu actions" ToolTip.Tip="Move, add videos, choose picture, remove"
+                            IsEnabled="{Binding !$parent[Window].((vm:MainWindowViewModel)DataContext).IsBusy}" />
+                </Grid>
+            </Border>
+        </DataTemplate>
+    </Window.Resources>
+
+    <Grid RowDefinitions="50,*,Auto,Auto,Auto,Auto">
+        <!-- Title bar -->
+        <Border Background="Transparent" PointerPressed="OnWindowDragStripPointerPressed">
+            <Grid x:Name="TitleBar" ColumnDefinitions="*,Auto,*">
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <TextBox x:Name="ProjectNameTextBox" Classes="name" FontSize="15" FontWeight="SemiBold" Margin="0" MaxWidth="320"
+                             Text="{Binding ProjectName, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" KeyDown="OnNameKeyDown"
+                             IsReadOnly="{Binding IsBusy}" AutomationProperties.Name="Disc name" ToolTip.Tip="Click to rename this disc" />
+                    <TextBlock Classes="muted" Text="Not saved" IsVisible="{Binding IsEdited}" VerticalAlignment="Center" />
+                </StackPanel>
+                <Border Grid.Column="1" Classes="choices" VerticalAlignment="Center" Width="210">
+                    <UniformGrid Columns="2">
+                        <RadioButton x:Name="BasicViewButton" Classes="choice" Content="Basic" Padding="0,4"
+                                     IsChecked="{Binding IsBasic, Mode=TwoWay}" Click="OnViewSwitched" />
+                        <RadioButton x:Name="AdvancedViewButton" Classes="choice" Content="Advanced" Padding="0,4"
+                                     IsChecked="{Binding IsAdvancedChosen, Mode=TwoWay}" Click="OnViewSwitched" />
+                    </UniformGrid>
+                </Border>
+                <StackPanel Grid.Column="2" HorizontalAlignment="Right" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                    <Button x:Name="NewProjectButton" Classes="quiet" Content="New" Click="OnNewProjectClick" IsEnabled="{Binding !IsBusy}"
+                            ToolTip.Tip="Start a new disc, with every setting back to normal" />
+                    <Button x:Name="LoadProjectButton" Classes="quiet" Content="Open" Click="OnLoadProjectClick" IsEnabled="{Binding !IsBusy}" />
+                    <Button x:Name="SaveProjectButton" Classes="quiet" Content="Save" Click="OnSaveProjectClick" ToolTip.Tip="{Binding SaveTip}" />
+                    <Button x:Name="SaveProjectAsButton" Classes="quiet" Content="Save as" Click="OnSaveProjectAsClick" IsVisible="{Binding HasProjectFile}"
+                            ToolTip.Tip="Save a copy under another name" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <Grid x:Name="ContentGrid" Grid.Row="1" ColumnDefinitions="*,316,372">
+            <!-- What goes on the disc -->
+            <Border Background="#1B1918" CornerRadius="0,12,0,0" ClipToBounds="True">
+                <Grid RowDefinitions="Auto,Auto,*">
+                    <StackPanel Margin="20,16,20,10" Spacing="9">
+                        <Grid ColumnDefinitions="*,Auto,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="8" RowSpacing="8">
+                            <TextBox x:Name="PendingUrlsTextBox" Grid.RowSpan="2" Text="{Binding PendingUrls, Mode=TwoWay}" AcceptsReturn="True" MaxHeight="150"
+                                     Padding="12,9" VerticalContentAlignment="Top"
+                                     AutomationProperties.Name="Links to add"
+                                     ToolTip.Tip="YouTube, Vimeo and most other video sites" />
+                            <Button x:Name="AddUrlsButton" Grid.Column="1" Content="Add" Click="OnAddUrlsClick"
+                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" VerticalAlignment="Top"
+                                    IsEnabled="{Binding !IsBusy}" />
+                            <Button x:Name="OpenBrowserButton" Grid.Row="1" Grid.Column="1" Content="Open browser" Click="OnOpenBrowserClick"
+                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" VerticalAlignment="Top"
+                                    ToolTip.Tip="Find videos on YouTube, then copy their links and paste them here" />
+                            <Button x:Name="ChooseVideosButton" Grid.Column="2" Content="Choose videos" Click="OnChooseVideosClick"
+                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" VerticalAlignment="Top"
+                                    IsEnabled="{Binding !IsBusy}" ToolTip.Tip="Add videos from this computer. You can also drop them on the window." />
+                            <Button x:Name="NewSubmenuButton" Grid.Row="1" Grid.Column="2" Content="New submenu" Click="OnNewSubmenuClick"
+                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" VerticalAlignment="Top"
+                                    IsEnabled="{Binding !IsBusy}" ToolTip.Tip="Make your own submenu and put any videos in it" />
+                        </Grid>
+                        <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto,Auto" MinHeight="28">
+                            <CheckBox Content="Keep playlists together" FontSize="13" Margin="0,0,16,0"
+                                      IsChecked="{Binding GroupPlaylistsAsChannels, Mode=TwoWay}" IsVisible="{Binding IsAdvanced}"
+                                      ToolTip.Tip="On: each playlist becomes one submenu. Off: its videos go to the submenus of their own channels." />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasAddToChoices}">
+                                <TextBlock Classes="label" Text="Add to" />
+                                <ComboBox x:Name="AddToComboBox" Classes="compact" Width="140" DisplayMemberBinding="{Binding Name, DataType=vm:SubmenuChoice}" ItemsSource="{Binding AddToChoices}"
+                                          SelectedItem="{Binding AddTo, Mode=TwoWay}"
+                                          ToolTip.Tip="Automatic puts videos in the submenu of their channel or playlist." />
+                            </StackPanel>
+                            <TextBlock Grid.Column="3" Classes="muted wideOnly" Text="{Binding ListSummary}" VerticalAlignment="Center" />
+                            <Button x:Name="ImportUrlsButton" Grid.Column="4" Classes="link" Content="Import list" Margin="8,0,0,0" Click="OnImportUrlsClick"
+                                    IsEnabled="{Binding !IsBusy}" IsVisible="{Binding IsAdvanced}" ToolTip.Tip="Add links from a text file" />
+                            <Button x:Name="ClearQueueButton" Grid.Column="5" Classes="link" Content="Clear list" Margin="4,0,0,0" Click="OnClearQueueClick"
+                                    IsVisible="{Binding !IsListEmpty}" IsEnabled="{Binding !IsBusy}" />
+                        </Grid>
+                    </StackPanel>
+
+                    <Grid Grid.Row="1" ColumnDefinitions="*,Auto,Auto,Auto,Auto" Margin="42,0,48,0" IsVisible="{Binding IsAdvanced}">
+                        <TextBlock Classes="muted" Text="Video" />
+                        <TextBlock Grid.Column="1" Classes="muted wideOnly" Text="Source" Width="130" />
+                        <TextBlock Grid.Column="2" Classes="muted" Text="Length" Width="66" />
+                        <TextBlock Grid.Column="3" Classes="muted" Text="Size" Width="76" />
+                        <TextBlock Grid.Column="4" Classes="muted" Text="Status" Width="126" />
+                    </Grid>
+
+                    <Panel Grid.Row="2">
+                        <!-- Advanced: every detail in a row -->
+                        <ScrollViewer x:Name="AdvancedList" IsVisible="{Binding IsAdvanced}">
+                            <ItemsControl ItemsSource="{Binding Submenus}" Margin="0,0,0,16">
                                 <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <TextBlock Classes="muted" Margin="0,2,0,0" Text="{Binding .}" TextWrapping="Wrap" />
+                                    <DataTemplate x:DataType="vm:SubmenuGroup">
+                                        <StackPanel>
+                                            <ContentControl Content="{Binding}" ContentTemplate="{StaticResource SubmenuHeader}" />
+                                            <ItemsControl ItemsSource="{Binding Videos}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate x:DataType="vm:QueuedVideoItem">
+                                                        <Border Classes="video" Classes.target="{Binding IsDropTarget}" Classes.dragged="{Binding IsDragged}" Height="46" Padding="18,0,8,0">
+                                                            <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto,Auto">
+                                                                <TextBlock Classes="grip" />
+                                                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="4,0,14,0">
+                                                                    <TextBox Classes="name" Padding="6,0,9,0" Text="{Binding EditableTitle, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+                                                                             IsReadOnly="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).IsBusy}"
+                                                                             GotFocus="OnVideoTitleFocused" LostFocus="OnVideoTitleLostFocus" KeyDown="OnNameKeyDown" AutomationProperties.Name="Video title" ToolTip.Tip="Click to change the title" />
+                                                                    <TextBlock Classes="muted" FontSize="12" Text="{Binding Location}" TextTrimming="CharacterEllipsis"
+                                                                               ToolTip.Tip="{Binding Location}" />
+                                                                </StackPanel>
+                                                                <TextBlock Grid.Column="2" Classes="muted wideOnly" Width="130" Text="{Binding SourceLabel}" VerticalAlignment="Center"
+                                                                           TextTrimming="CharacterEllipsis" />
+                                                                <TextBlock Grid.Column="3" Width="66" FontSize="13" Text="{Binding LengthLabel}" VerticalAlignment="Center" />
+                                                                <TextBlock Grid.Column="4" Width="76" FontSize="13" Text="{Binding SizeLabel}" VerticalAlignment="Center" />
+                                                                <StackPanel Grid.Column="5" Width="118" Margin="0,0,8,0" VerticalAlignment="Center" Spacing="4"
+                                                                            Background="Transparent" ToolTip.Tip="{Binding Detail}">
+                                                                    <TextBlock FontSize="13" Classes.problem="{Binding HasProblem}" Text="{Binding Status}" TextTrimming="CharacterEllipsis" />
+                                                                    <ProgressBar Height="3" Classes.finished="{Binding IsFinished}" Value="{Binding Progress}" IsVisible="{Binding Progress}" />
+                                                                </StackPanel>
+                                                                <Button Grid.Column="6" Classes="more" Content="&#x22EF;" Click="OnVideoMenuClick" AutomationProperties.Name="Video actions"
+                                                                        IsEnabled="{Binding !$parent[Window].((vm:MainWindowViewModel)DataContext).IsBusy}" />
+                                                            </Grid>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
+                        </ScrollViewer>
+
+                        <!-- Basic: pictures and titles -->
+                        <ScrollViewer x:Name="BasicList" IsVisible="{Binding IsBasic}">
+                            <ItemsControl ItemsSource="{Binding Submenus}" Margin="0,0,0,16">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:SubmenuGroup">
+                                        <StackPanel Margin="0,0,0,6">
+                                            <ContentControl Content="{Binding}" ContentTemplate="{StaticResource SubmenuHeader}" />
+                                            <ItemsControl ItemsSource="{Binding Videos}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate x:DataType="vm:QueuedVideoItem">
+                                                        <Border Classes="video" Classes.target="{Binding IsDropTarget}" Classes.dragged="{Binding IsDragged}" Height="52" Padding="18,0,8,0">
+                                                            <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto">
+                                                                <TextBlock Classes="grip" />
+                                                                <Border Grid.Column="1" Width="66" Height="38" CornerRadius="4" ClipToBounds="True" Background="#0E0D0C" Margin="4,0,14,0">
+                                                                    <Image Source="{Binding Thumbnail}" Stretch="UniformToFill" />
+                                                                </Border>
+                                                                <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,14,0">
+                                                                    <TextBox Classes="name" Padding="6,0,9,0" Text="{Binding EditableTitle, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+                                                                             IsReadOnly="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).IsBusy}"
+                                                                             GotFocus="OnVideoTitleFocused" LostFocus="OnVideoTitleLostFocus" KeyDown="OnNameKeyDown" AutomationProperties.Name="Video title" ToolTip.Tip="Click to change the title" />
+                                                                    <Panel>
+                                                                        <TextBlock Classes="muted" Text="{Binding SourceLabel}" IsVisible="{Binding !HasProblem}" />
+                                                                        <TextBlock Classes="muted problem" Text="{Binding Detail}" IsVisible="{Binding HasProblem}"
+                                                                                   TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Detail}" />
+                                                                    </Panel>
+                                                                </StackPanel>
+                                                                <TextBlock Grid.Column="3" Text="{Binding LengthLabel}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                                                <Button Grid.Column="4" Classes="more" Content="&#x22EF;" Click="OnVideoMenuClick" AutomationProperties.Name="Video actions"
+                                                                        IsEnabled="{Binding !$parent[Window].((vm:MainWindowViewModel)DataContext).IsBusy}" />
+                                                            </Grid>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+
+                        <StackPanel IsVisible="{Binding IsListEmpty}" IsHitTestVisible="False" VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="6" Margin="24,0,24,40">
+                            <TextBlock FontSize="17" FontWeight="SemiBold" TextAlignment="Center" Text="What goes on this disc?" />
+                            <TextBlock Classes="muted" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="400"
+                                       Text="Paste links above, or drop videos from this computer here. Each YouTube channel gets its own submenu, and you can add your own." />
+                        </StackPanel>
+                    </Panel>
+                </Grid>
+            </Border>
+
+            <!-- Advanced: settings -->
+            <ScrollViewer Grid.Column="1" IsVisible="{Binding IsAdvanced}">
+                <StackPanel Classes="settings" IsEnabled="{Binding !IsBusy}" Margin="20,16,4,16">
+                    <TextBlock Classes="heading" Text="Disc" Margin="0,0,0,4" />
+                    <Grid Classes="row" ColumnDefinitions="104,*">
+                        <TextBlock Classes="label" Text="Type" />
+                        <ComboBox Grid.Column="1" ItemsSource="{Binding DiscTypes}" SelectedItem="{Binding SelectedDiscType, Mode=TwoWay}" AutomationProperties.Name="Disc type" />
+                    </Grid>
+                    <Grid Classes="row" ColumnDefinitions="104,*">
+                        <TextBlock Classes="label" Text="TV standard" />
+                        <ComboBox Grid.Column="1" ItemsSource="{Binding VideoStandards}" SelectedItem="{Binding SelectedVideoStandard, Mode=TwoWay}" AutomationProperties.Name="TV standard" />
+                    </Grid>
+                    <Grid Classes="row" ColumnDefinitions="104,*">
+                        <TextBlock Classes="label" Text="Bitrate" />
+                        <ComboBox Grid.Column="1" ItemsSource="{Binding VideoBitrates}" SelectedItem="{Binding SelectedVideoBitrate, Mode=TwoWay}" AutomationProperties.Name="Bitrate"
+                                  ToolTip.Tip="A lower bitrate fits more video. 3 to 4 Mbps still looks like a normal DVD; below 2 it gets blocky." />
+                    </Grid>
+                    <Grid Classes="row" ColumnDefinitions="104,*">
+                        <TextBlock Classes="label" Text="Write speed" />
+                        <ComboBox Grid.Column="1" ItemsSource="{Binding WriteSpeeds}" SelectedItem="{Binding SelectedWriteSpeed, Mode=TwoWay}" AutomationProperties.Name="Write speed" />
+                    </Grid>
+                    <Grid Classes="row" ColumnDefinitions="104,*">
+                        <TextBlock Classes="label" Text="Drive" />
+                        <ComboBox Grid.Column="1" ItemsSource="{Binding AvailableBurnDrives}" SelectedItem="{Binding SelectedBurnDrive, Mode=TwoWay}" AutomationProperties.Name="Drive" />
+                    </Grid>
+                    <Grid Classes="row" ColumnDefinitions="104,*">
+                        <TextBlock Classes="label" Text="Author with" />
+                        <ComboBox Grid.Column="1" ItemsSource="{Binding AuthorBackends}" SelectedItem="{Binding SelectedAuthorBackend, Mode=TwoWay}" AutomationProperties.Name="Author with">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate x:DataType="vm:BackendOption">
+                                    <TextBlock Text="{Binding Label}" Opacity="{Binding IsEnabled, Converter={x:Static vm:BoolToOpacityConverter.Instance}}" />
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+                    </Grid>
+                    <Grid Classes="row" ColumnDefinitions="104,*">
+                        <TextBlock Classes="label" Text="Burn with" />
+                        <ComboBox Grid.Column="1" ItemsSource="{Binding BurnBackends}" SelectedItem="{Binding SelectedBurnBackend, Mode=TwoWay}" AutomationProperties.Name="Burn with">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate x:DataType="vm:BackendOption">
+                                    <TextBlock Text="{Binding Label}" Opacity="{Binding IsEnabled, Converter={x:Static vm:BoolToOpacityConverter.Instance}}" />
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+                    </Grid>
+                    <Grid Classes="row" ColumnDefinitions="104,*">
+                        <TextBlock Classes="label" Text="Output folder" />
+                        <TextBox x:Name="OutputFolderTextBox" Grid.Column="1" Text="{Binding OutputFolder, Mode=OneWay}" Padding="9,4,2,4"
+                                 LostFocus="OnOutputFolderLostFocus" KeyDown="OnNameKeyDown" ToolTip.Tip="{Binding OutputFolder}"
+                                 AutomationProperties.Name="Output folder" IsReadOnly="{Binding IsBusy}">
+                            <TextBox.InnerRightContent>
+                                <Button x:Name="BrowseOutputFolderButton" Content="..." Click="OnChooseOutputFolderClick" IsEnabled="{Binding !IsBusy}"
+                                        Height="22" Padding="8,0" CornerRadius="4" Margin="2,0" FontWeight="Bold" VerticalAlignment="Center"
+                                        VerticalContentAlignment="Center" ToolTip.Tip="Choose a folder" AutomationProperties.Name="Choose output folder" />
+                            </TextBox.InnerRightContent>
+                        </TextBox>
+                    </Grid>
+
+                    <TextBlock Classes="heading" Text="Menus and playback" Margin="0,14,0,4" />
+                    <Grid Classes="row" ColumnDefinitions="104,*">
+                        <TextBlock Classes="label" Text="Main menu title" />
+                        <TextBox Grid.Column="1" Text="{Binding MenuTitle, Mode=TwoWay}" Watermark="Select Channel" AutomationProperties.Name="Main menu title" />
+                    </Grid>
+                    <Grid Classes="row" ColumnDefinitions="104,*,64" ColumnSpacing="0">
+                        <TextBlock Classes="label" Text="Font" />
+                        <ComboBox Grid.Column="1" ItemsSource="{Binding FontFamilies}" SelectedItem="{Binding SelectedFontFamily, Mode=TwoWay}" PlaceholderText="Default" Margin="0,0,6,0" AutomationProperties.Name="Menu font" />
+                        <ComboBox Grid.Column="2" ItemsSource="{Binding FontSizes}" SelectedItem="{Binding SelectedFontSize, Mode=TwoWay}" AutomationProperties.Name="Menu font size" />
+                    </Grid>
+                    <Grid Classes="row" ColumnDefinitions="104,*">
+                        <TextBlock Classes="label" Text="At end of video" />
+                        <ComboBox Grid.Column="1" SelectedIndex="{Binding EndOfVideoIndex, Mode=TwoWay}" AutomationProperties.Name="At end of video">
+                            <ComboBoxItem Content="Play the next one" />
+                            <ComboBoxItem Content="Return to the menu" />
+                        </ComboBox>
+                    </Grid>
+
+                    <TextBlock Classes="heading" Text="Picture shape" Margin="0,14,0,4" />
+                    <Grid Classes="row" ColumnDefinitions="104,*">
+                        <TextBlock Classes="label" Text="Narrow videos" />
+                        <ComboBox Grid.Column="1" ItemsSource="{Binding NarrowVideoChoices}" SelectedItem="{Binding NarrowVideoChoice, Mode=TwoWay}" AutomationProperties.Name="Narrow videos"
+                                  ToolTip.Tip="How 4:3 and upright videos fill a wide screen. &quot;If mixed&quot; blurs the sides only in submenus that also have wide videos." />
+                    </Grid>
+                    <CheckBox Margin="104,4,0,0" FontSize="13" Content="Darken blurred edges" IsChecked="{Binding NormalizeVignette, Mode=TwoWay}" IsEnabled="{Binding CanDarkenSides}" />
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- Preview, then the simple choices or the tools -->
+            <ScrollViewer Grid.Column="2">
+                <StackPanel Margin="20,16,20,16">
+                    <Border Background="Black" CornerRadius="9" Padding="7">
+                        <Panel MinHeight="170">
+                            <Image x:Name="MenuPreviewImage" Source="{Binding MenuPreviewImage}" Stretch="Uniform" IsVisible="{Binding HasPreviewPages}" />
+                            <TextBlock Classes="muted" Text="Your menus appear here" IsVisible="{Binding !HasPreviewPages}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Panel>
+                    </Border>
+                    <Grid ColumnDefinitions="*,Auto" Margin="0,8,0,0">
+                        <TextBlock Text="{Binding MenuPreviewLabel}" FontSize="13" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" IsVisible="{Binding HasPreviewPages}" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                            <Button x:Name="PreviewMenuButton" Classes="small" Content="Refresh" Click="OnPreviewMenuClick" IsVisible="{Binding IsAdvanced}"
+                                    IsEnabled="{Binding !IsPreviewBusy}" ToolTip.Tip="Fetch missing pictures and draw the menus again" />
+                            <Button Classes="small" Content="Previous" Click="OnPreviewPrevClick" IsEnabled="{Binding CanPreviewPrev}" />
+                            <Button Classes="small" Content="Next" Click="OnPreviewNextClick" IsEnabled="{Binding CanPreviewNext}" />
                         </StackPanel>
                     </Grid>
-                </Border>
 
-                <ItemsControl ItemsSource="{Binding Metrics}">
+                    <StackPanel IsVisible="{Binding IsBasic}" IsEnabled="{Binding !IsBusy}" Spacing="18" Margin="0,20,0,0">
+                        <StackPanel Spacing="7">
+                            <TextBlock Text="Main menu title" />
+                            <TextBox Text="{Binding MenuTitle, Mode=TwoWay}" Watermark="Select Channel" Padding="12,8" AutomationProperties.Name="Main menu title" />
+                        </StackPanel>
+                        <StackPanel Spacing="7">
+                            <TextBlock Text="Disc" />
+                            <Border Classes="choices">
+                                <UniformGrid Columns="3">
+                                    <RadioButton Classes="choice" Content="DVD" IsChecked="{Binding IsDvd5, Mode=TwoWay}" />
+                                    <RadioButton Classes="choice" Content="DVD dual layer" IsChecked="{Binding IsDvd9, Mode=TwoWay}" />
+                                    <RadioButton Classes="choice" Content="Blu-ray" IsChecked="{Binding IsBluray, Mode=TwoWay}" />
+                                </UniformGrid>
+                            </Border>
+                        </StackPanel>
+                        <StackPanel Spacing="7">
+                            <TextBlock Text="When a video ends" />
+                            <Border Classes="choices">
+                                <UniformGrid Columns="2">
+                                    <RadioButton Classes="choice" Content="Play the next one" IsChecked="{Binding EndOfVideoPlayNext, Mode=TwoWay}" />
+                                    <RadioButton Classes="choice" Content="Return to the menu" IsChecked="{Binding EndOfVideoGoToMenu, Mode=TwoWay}" />
+                                </UniformGrid>
+                            </Border>
+                        </StackPanel>
+                        <StackPanel Spacing="2">
+                            <Grid ColumnDefinitions="*,Auto">
+                                <TextBlock Text="Picture quality" />
+                                <TextBlock Grid.Column="1" Classes="muted" Text="{Binding SelectedVideoBitrate}" />
+                            </Grid>
+                            <Slider Minimum="0" Maximum="4" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding QualityLevel, Mode=TwoWay}" AutomationProperties.Name="Picture quality" />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <StackPanel IsVisible="{Binding IsAdvanced}" Margin="0,16,0,0">
+                        <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,6">
+                            <TextBlock Classes="heading" Text="Tools" VerticalAlignment="Center" />
+                            <Button x:Name="DiscoverToolsButton" Grid.Column="1" Classes="small" Content="Check again" Click="OnDiscoverToolsClick" />
+                        </Grid>
+                        <ItemsControl ItemsSource="{Binding ToolStatuses}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:ToolStatusItem">
+                                    <Grid ColumnDefinitions="14,76,*,Auto" Height="25" Background="Transparent" ToolTip.Tip="{Binding Detail}">
+                                        <Border Width="7" Height="7" CornerRadius="4" Background="{Binding AccentBrush}" HorizontalAlignment="Left" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="13" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="2" Classes="muted" Text="{Binding ShortDetail}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                        <Button Grid.Column="3" Classes="link" Content="Change" Click="OnChangeToolClick" IsVisible="{Binding CanChange}" VerticalAlignment="Center" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+
+        <!-- Trouble -->
+        <Border Grid.Row="2" Background="#33260F" Padding="20,9" IsVisible="{Binding HasMissingTools}">
+            <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Text="{Binding MissingToolsText}" Foreground="#FFD08A" TextWrapping="Wrap" VerticalAlignment="Center" />
+                <Button Grid.Column="1" Classes="small" Content="Show tools" Click="OnShowToolsClick" IsVisible="{Binding IsBasic}" />
+            </Grid>
+        </Border>
+        <Border Grid.Row="3" Background="#3A1A16" Padding="20,10" IsVisible="{Binding HasFailure}">
+            <ScrollViewer MaxHeight="96">
+                <SelectableTextBlock Text="{Binding LastFailureDetail}" Foreground="#FFC2B8" TextWrapping="Wrap" />
+            </ScrollViewer>
+        </Border>
+
+        <!-- Advanced: the steps of a build -->
+        <Border Grid.Row="4" Background="#1F1D1B" Padding="20,12" IsVisible="{Binding IsAdvanced}">
+            <Grid ColumnDefinitions="2.4*,*" ColumnSpacing="24">
+                <ItemsControl ItemsSource="{Binding PipelineStages}">
                     <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
-                            <UniformGrid Columns="4" />
+                            <UniformGrid Rows="1" ColumnSpacing="22" />
                         </ItemsPanelTemplate>
                     </ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate>
-                        <DataTemplate x:DataType="viewModels:MetricTile">
-                            <Border Classes="metricCard" Margin="0,0,12,0">
-                                <StackPanel Spacing="6">
-                                    <Grid ColumnDefinitions="*,Auto">
-                                        <TextBlock Classes="eyebrow" Text="{Binding Label}" />
-                                        <TextBlock Grid.Column="1" Text="&#x24D8;"
-                                                   FontSize="14" Opacity="0.5"
-                                                   VerticalAlignment="Center"
-                                                   IsVisible="{Binding HasTooltip}"
-                                                   ToolTip.Tip="{Binding Tooltip}" />
-                                    </Grid>
-                                    <TextBlock FontSize="28" FontWeight="Bold" Text="{Binding Value}"
-                                               Foreground="{Binding ValueBrush, FallbackValue=White, TargetNullValue=White}"
-                                               Classes.estimating="{Binding IsEstimating}">
-                                        <TextBlock.Styles>
-                                            <Style Selector="TextBlock.estimating">
-                                                <Style.Animations>
-                                                    <Animation Duration="0:0:1.5" IterationCount="INFINITE"
-                                                               PlaybackDirection="Alternate">
-                                                        <KeyFrame Cue="0%">
-                                                            <Setter Property="Opacity" Value="1.0" />
-                                                        </KeyFrame>
-                                                        <KeyFrame Cue="100%">
-                                                            <Setter Property="Opacity" Value="0.35" />
-                                                        </KeyFrame>
-                                                    </Animation>
-                                                </Style.Animations>
-                                            </Style>
-                                        </TextBlock.Styles>
-                                    </TextBlock>
-                                    <TextBlock Classes="muted" Text="{Binding Detail}" TextWrapping="Wrap" />
-                                    <TextBlock FontSize="11" TextWrapping="Wrap"
-                                               IsVisible="{Binding HasWarning}"
-                                               Foreground="{Binding ValueBrush}"
-                                               Text="{Binding Warning}" />
+                        <DataTemplate x:DataType="vm:PipelineStageItem">
+                            <StackPanel Spacing="5">
+                                <Grid ColumnDefinitions="*,Auto">
+                                    <TextBlock Classes="heading" Text="{Binding Label}" />
+                                    <TextBlock Grid.Column="1" Classes="muted" Classes.problem="{Binding IsFailed}" Text="{Binding StateLabel}" />
+                                </Grid>
+                                <ProgressBar Height="6" Value="{Binding BarValue}" IsIndeterminate="{Binding IsWorkingBlind}" Foreground="{Binding AccentBrush}" />
+                                <TextBlock Classes="muted" Text="{Binding Detail}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Detail}" />
+                                <StackPanel Orientation="Horizontal" Spacing="6" Height="26"
+                                            IsEnabled="{Binding !$parent[Window].((vm:MainWindowViewModel)DataContext).IsBusy}">
+                                    <Button Classes="small" Content="{Binding RerunLabel}" Tag="{Binding}" Click="OnRedoStageClick" IsVisible="{Binding CanRerun}" />
+                                    <Button Classes="small" Content="Clean up" Tag="{Binding}" Click="OnCleanupStageClick" IsVisible="{Binding HasCleanupFolder}"
+                                            IsEnabled="{Binding IsCleanupEnabled}" ToolTip.Tip="Delete the files this step made" />
+                                    <Panel IsVisible="{Binding IsAuthoring}">
+                                        <Button Classes="small" Content="Test in VLC" Click="OnTestOutputClick"
+                                                IsVisible="{Binding $parent[Window].((vm:MainWindowViewModel)DataContext).IsTestOutputAvailable}" />
+                                    </Panel>
                                 </StackPanel>
-                            </Border>
+                            </StackPanel>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
-
-                <Grid ColumnDefinitions="1.65*,1*" ColumnSpacing="20">
-                    <StackPanel Grid.Column="0" Spacing="20">
-                        <Border Classes="card">
-                            <StackPanel Spacing="14">
-                                <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="12" RowSpacing="6">
-                                    <TextBlock Grid.Column="0" Grid.Row="0" Classes="sectionTitle" Text="Source URLs" />
-                                    <StackPanel Grid.Column="1" Grid.Row="0" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
-                                        <TextBlock Classes="muted" Text="Fetching metadata..."
-                                                   IsVisible="{Binding IsMetadataBusy}" VerticalAlignment="Center" />
-                                        <CheckBox Content="Group playlists as channels"
-                                                  IsChecked="{Binding GroupPlaylistsAsChannels, Mode=TwoWay}"
-                                                  VerticalAlignment="Center"
-                                                  ToolTip.Tip="When checked, a queued YouTube playlist becomes a single main-menu button with its own submenu. When unchecked, the playlist is expanded into individual videos grouped by their host channel." />
-                                        <Button x:Name="ImportUrlsButton" Classes="secondary" Click="OnImportUrlsClick" Content="Import File"
-                                                IsEnabled="{Binding !IsMetadataBusy}" />
-                                        <Button x:Name="AddUrlsButton" Classes="secondary" Click="OnAddUrlsClick" Content="Add to Queue"
-                                                IsEnabled="{Binding !IsMetadataBusy}" />
-                                    </StackPanel>
-                                    <TextBlock Grid.Column="0"
-                                               Grid.Row="1"
-                                               Grid.ColumnSpan="2"
-                                               Classes="muted"
-                                               Text="Paste one or more URLs. They are queued now and can later drive download/transcode integration."
-                                               TextWrapping="Wrap" />
-                                </Grid>
-
-                                <TextBox x:Name="PendingUrlsTextBox"
-                                         Classes="inputArea"
-                                         Watermark="Paste one URL per line"
-                                         Text="{Binding PendingUrls, Mode=TwoWay}" />
-                            </StackPanel>
-                        </Border>
-
-                        <Border Classes="card">
-                            <StackPanel Spacing="14">
-                                <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="12" RowSpacing="6">
-                                    <TextBlock Grid.Column="0" Grid.Row="0" Classes="sectionTitle" Text="Video Queue" />
-                                    <Button x:Name="ClearQueueButton" Grid.Column="1" Grid.Row="0" Classes="secondary" Click="OnClearQueueClick" Content="Clear Queue" HorizontalAlignment="Right" />
-                                    <TextBlock Grid.Column="0"
-                                               Grid.Row="1"
-                                               Grid.ColumnSpan="2"
-                                               Classes="muted"
-                                               Text="Queue entries hold the project state that gets saved, loaded, and translated into dvdauthor bridge input."
-                                               TextWrapping="Wrap" />
-                                </Grid>
-
-                                <ItemsControl ItemsSource="{Binding Queue}">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate x:DataType="viewModels:QueuedVideoItem">
-                                            <Border Classes="queueItem" Margin="0,0,0,12"
-                                                    Classes.estimating="{Binding IsEstimating}">
-                                                <Border.Styles>
-                                                    <Style Selector="Border.estimating">
-                                                        <Setter Property="Background" Value="#0D1526" />
-                                                        <Style.Animations>
-                                                            <Animation Duration="0:0:0.7" IterationCount="INFINITE"
-                                                                       PlaybackDirection="Alternate">
-                                                                <KeyFrame Cue="0%">
-                                                                    <Setter Property="Opacity" Value="0.9" />
-                                                                </KeyFrame>
-                                                                <KeyFrame Cue="100%">
-                                                                    <Setter Property="Opacity" Value="0.45" />
-                                                                </KeyFrame>
-                                                            </Animation>
-                                                        </Style.Animations>
-                                                    </Style>
-                                                </Border.Styles>
-                                                <StackPanel Spacing="10">
-                                                    <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="8">
-                                                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Spacing="0">
-                                                            <Button Classes="secondary" Padding="4,1" FontSize="11"
-                                                                    Content="&#x25B2;" ToolTip.Tip="Move up"
-                                                                    Click="OnMoveQueueItemUpClick" />
-                                                            <Button Classes="secondary" Padding="4,1" FontSize="11"
-                                                                    Content="&#x25BC;" ToolTip.Tip="Move down"
-                                                                    Click="OnMoveQueueItemDownClick" />
-                                                        </StackPanel>
-                                                        <StackPanel Grid.Column="1">
-                                                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                                                <TextBlock FontSize="16" FontWeight="SemiBold" Text="{Binding Title}" />
-                                                                <Border Background="#2D3B6B" CornerRadius="3" Padding="6,1"
-                                                                        VerticalAlignment="Center"
-                                                                        IsVisible="{Binding IsFromPlaylist}"
-                                                                        ToolTip.Tip="{Binding PlaylistTitle}">
-                                                                    <TextBlock Text="Playlist" FontSize="10" FontWeight="SemiBold" Foreground="#DCE3F7" />
-                                                                </Border>
-                                                            </StackPanel>
-                                                            <TextBlock Classes="muted" Text="{Binding Channel}" />
-                                                            <TextBlock Classes="muted" FontSize="12" Text="{Binding Url}" TextWrapping="Wrap" />
-                                                        </StackPanel>
-                                                        <Border Grid.Column="2" Classes="pill" VerticalAlignment="Center">
-                                                            <TextBlock Text="{Binding Status}" />
-                                                        </Border>
-                                                        <TextBlock Grid.Column="3" VerticalAlignment="Center" Text="{Binding Duration}" />
-                                                        <Button Grid.Column="4" Classes="secondary" Padding="6,4"
-                                                                Content="&#x2715;" ToolTip.Tip="Remove from queue"
-                                                                Click="OnRemoveQueueItemClick"
-                                                                VerticalAlignment="Top" />
-                                                    </Grid>
-                                                    <TextBlock Classes="muted" Text="{Binding Detail}" />
-                                                    <ProgressBar Minimum="0" Maximum="100" Value="{Binding Progress}" Height="8" />
-                                                </StackPanel>
-                                            </Border>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                            </StackPanel>
-                        </Border>
-                    </StackPanel>
-
-                    <StackPanel Grid.Column="1" Spacing="20">
-                        <Border Classes="card">
-                            <StackPanel Spacing="14">
-                                <TextBlock Classes="sectionTitle" Text="Project Settings" />
-                                <Grid ColumnDefinitions="*,*" ColumnSpacing="12" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto">
-                                    <StackPanel Grid.Row="0" Grid.Column="0" Spacing="6">
-                                        <TextBlock Classes="eyebrow" Text="VIDEO STANDARD" />
-                                        <ComboBox ItemsSource="{Binding VideoStandards}" SelectedItem="{Binding SelectedVideoStandard, Mode=TwoWay}" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Row="0" Grid.Column="1" Spacing="6">
-                                        <TextBlock Classes="eyebrow" Text="DISC TYPE" />
-                                        <ComboBox ItemsSource="{Binding DiscTypes}" SelectedItem="{Binding SelectedDiscType, Mode=TwoWay}" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Row="1" Grid.Column="0" Spacing="6" Margin="0,10,0,0">
-                                        <TextBlock Classes="eyebrow" Text="VIDEO BITRATE" />
-                                        <ComboBox ItemsSource="{Binding VideoBitrates}" SelectedItem="{Binding SelectedVideoBitrate, Mode=TwoWay}" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Row="1" Grid.Column="1" Spacing="6" Margin="0,10,0,0">
-                                        <TextBlock Classes="eyebrow" Text="WRITE SPEED" />
-                                        <ComboBox ItemsSource="{Binding WriteSpeeds}" SelectedItem="{Binding SelectedWriteSpeed, Mode=TwoWay}" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Row="2" Grid.Column="0" Spacing="6" Margin="0,10,0,0">
-                                        <TextBlock Classes="eyebrow" Text="AUTHOR BACKEND" />
-                                        <ComboBox ItemsSource="{Binding AuthorBackends}" SelectedItem="{Binding SelectedAuthorBackend, Mode=TwoWay}">
-                                            <ComboBox.ItemTemplate>
-                                                <DataTemplate x:DataType="viewModels:BackendOption">
-                                                    <TextBlock Text="{Binding Label}"
-                                                               Opacity="{Binding IsEnabled, Converter={x:Static viewModels:BoolToOpacityConverter.Instance}}" />
+                <Grid Grid.Column="1" RowDefinitions="Auto,*" RowSpacing="4">
+                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+                        <TextBlock Classes="heading" Text="Activity" />
+                        <Button Grid.Column="1" Classes="small" Content="Commands" IsVisible="{Binding CommandPreview.Count}" ToolTip.Tip="The commands that made the disc">
+                            <Button.Flyout>
+                                <Flyout Placement="TopEdgeAlignedRight">
+                                    <ScrollViewer MaxWidth="700" MaxHeight="340">
+                                        <ItemsControl ItemsSource="{Binding CommandPreview}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate x:DataType="x:String">
+                                                    <SelectableTextBlock Text="{Binding}" TextWrapping="Wrap" FontSize="12" Margin="0,3" />
                                                 </DataTemplate>
-                                            </ComboBox.ItemTemplate>
-                                        </ComboBox>
-                                    </StackPanel>
-                                    <StackPanel Grid.Row="2" Grid.Column="1" Spacing="6" Margin="0,10,0,0">
-                                        <TextBlock Classes="eyebrow" Text="BURN BACKEND" />
-                                        <ComboBox ItemsSource="{Binding BurnBackends}" SelectedItem="{Binding SelectedBurnBackend, Mode=TwoWay}">
-                                            <ComboBox.ItemTemplate>
-                                                <DataTemplate x:DataType="viewModels:BackendOption">
-                                                    <TextBlock Text="{Binding Label}"
-                                                               Opacity="{Binding IsEnabled, Converter={x:Static viewModels:BoolToOpacityConverter.Instance}}" />
-                                                </DataTemplate>
-                                            </ComboBox.ItemTemplate>
-                                        </ComboBox>
-                                    </StackPanel>
-                                    <StackPanel Grid.Row="3" Grid.Column="0" Spacing="6" Margin="0,10,0,0">
-                                        <TextBlock Classes="eyebrow" Text="BURN DRIVE" />
-                                        <ComboBox ItemsSource="{Binding AvailableBurnDrives}" SelectedItem="{Binding SelectedBurnDrive, Mode=TwoWay}" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Row="4" Grid.ColumnSpan="2" Spacing="6" Margin="0,10,0,0">
-                                        <TextBlock Classes="eyebrow" Text="OUTPUT FOLDER" />
-                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                            <TextBox Text="{Binding OutputFolder, Mode=TwoWay}" />
-                                            <Button x:Name="BrowseOutputFolderButton" Grid.Column="1" Classes="secondary" Click="OnChooseOutputFolderClick" Content="Browse" />
-                                        </Grid>
-                                    </StackPanel>
-                                    <StackPanel Grid.Row="5" Grid.ColumnSpan="2" Spacing="6" Margin="0,10,0,0">
-                                        <TextBlock Classes="eyebrow" Text="MENU TITLE" />
-                                        <TextBox Text="{Binding MenuTitle, Mode=TwoWay}" Watermark="Select Channel" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Row="6" Grid.Column="0" Spacing="6" Margin="0,10,0,0">
-                                        <TextBlock Classes="eyebrow" Text="MENU FONT" />
-                                        <ComboBox ItemsSource="{Binding FontFamilies}"
-                                                  SelectedItem="{Binding SelectedFontFamily, Mode=TwoWay}"
-                                                  MaxDropDownHeight="300" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Row="6" Grid.Column="1" Spacing="6" Margin="0,10,0,0">
-                                        <TextBlock Classes="eyebrow" Text="FONT SIZE" />
-                                        <ComboBox ItemsSource="{Binding FontSizes}"
-                                                  SelectedItem="{Binding SelectedFontSize, Mode=TwoWay}" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Row="7" Grid.ColumnSpan="2" Spacing="6" Margin="0,10,0,0">
-                                        <TextBlock Classes="eyebrow" Text="ASPECT RATIO" />
-                                        <StackPanel Spacing="4">
-                                            <ToggleSwitch IsChecked="{Binding NormalizeResolution, Mode=TwoWay}"
-                                                          OnContent="Blur-fill mixed ratios to 16:9" OffContent="Pillarbox (black bars)"
-                                                          Content="Normalize resolution" />
-                                            <ToggleSwitch IsChecked="{Binding ForceWidescreen, Mode=TwoWay}"
-                                                          IsVisible="{Binding NormalizeResolution}"
-                                                          OnContent="Force all 4:3 to 16:9" OffContent="Keep native aspect ratio"
-                                                          Content="Force all to 16:9"
-                                                          Margin="24,0,0,0" />
-                                            <ToggleSwitch IsChecked="{Binding NormalizeVignette, Mode=TwoWay}"
-                                                          IsVisible="{Binding NormalizeResolution}"
-                                                          OnContent="Yes" OffContent="No"
-                                                          Content="Vignette on blur fill"
-                                                          Margin="24,0,0,0" />
-                                        </StackPanel>
-                                    </StackPanel>
-                                    <StackPanel Grid.Row="8" Grid.ColumnSpan="2" Spacing="6" Margin="0,10,0,0">
-                                        <TextBlock Classes="eyebrow" Text="PLAYBACK NAVIGATION" />
-                                        <StackPanel Spacing="4">
-                                            <ToggleSwitch IsChecked="{Binding EndOfVideoGoToMenu, Mode=TwoWay}"
-                                                          OnContent="Go to menu" OffContent="Play next video"
-                                                          Content="At end of video" />
-                                            <!--<ToggleSwitch IsChecked="{Binding NextChapterPlayNext, Mode=TwoWay}"
-                                                          OnContent="Play next video" OffContent="Go to menu"
-                                                          Content="Next Chapter button" />-->
-                                        </StackPanel>
-                                    </StackPanel>
-                                </Grid>
-                            </StackPanel>
-                        </Border>
-
-                        <Border Classes="card"
-                                IsVisible="{Binding ChannelOverrides.Count}">
-                            <StackPanel Spacing="14">
-                                <TextBlock Classes="sectionTitle" Text="Channels" />
-                                <TextBlock Classes="muted"
-                                           Text="Override channel names for the disc menu. Click Reset to revert to the YouTube name."
-                                           TextWrapping="Wrap" />
-                                <ItemsControl ItemsSource="{Binding ChannelOverrides}">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate x:DataType="viewModels:ChannelOverrideEntry">
-                                            <StackPanel Spacing="4" Margin="0,0,0,10">
-                                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                                    <TextBox Grid.Column="0"
-                                                             Text="{Binding DisplayName, Mode=TwoWay}"
-                                                             Watermark="Channel name on disc" />
-                                                    <Button Grid.Column="1"
-                                                            Classes="secondary" Padding="8,6"
-                                                            Content="Reset"
-                                                            IsVisible="{Binding IsOverridden}"
-                                                            Click="OnResetChannelOverrideClick"
-                                                            Tag="{Binding}" />
-                                                </Grid>
-                                                <TextBlock Classes="muted" FontSize="11"
-                                                           IsVisible="{Binding IsOverridden}"
-                                                           Text="{Binding ResolvedName, StringFormat='YouTube: {0}'}" />
-                                            </StackPanel>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                            </StackPanel>
-                        </Border>
-
-                        <Border Classes="card">
-                            <StackPanel Spacing="14">
-                                <TextBlock Classes="sectionTitle" Text="Build Progress" />
-                                <ItemsControl ItemsSource="{Binding PipelineStages}">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate x:DataType="viewModels:PipelineStageItem">
-                                            <StackPanel Margin="0,0,0,10">
-                                                <Border Classes="queueItem stageRow"
-                                                        Classes.redoable="{Binding IsRedoable}"
-                                                        Classes.retryable="{Binding IsRetryAvailable}">
-                                                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-                                                        <Border Width="10" Height="10" CornerRadius="5" VerticalAlignment="Top"
-                                                                Background="{Binding AccentBrush}" />
-                                                        <StackPanel Grid.Column="1">
-                                                            <TextBlock FontWeight="SemiBold" Text="{Binding Name}" />
-                                                            <TextBlock Classes="muted" Text="{Binding Detail}" TextWrapping="Wrap" />
-                                                        </StackPanel>
-                                                        <Panel Grid.Column="2" VerticalAlignment="Center">
-                                                            <TextBlock Classes="stageState" Text="{Binding State}" />
-                                                            <Button Classes="secondary redoBtn" Padding="10,5"
-                                                                    Content="{Binding RerunLabel}" Tag="{Binding}"
-                                                                    Click="OnRedoStageClick" />
-                                                        </Panel>
-                                                    </Grid>
-                                                </Border>
-                                                <Button Classes="secondary" Padding="8,3" Margin="20,4,0,0"
-                                                        FontSize="11"
-                                                        Content="Clean Up"
-                                                        IsVisible="{Binding HasCleanupFolder}"
-                                                        IsEnabled="{Binding IsCleanupEnabled}"
-                                                        Tag="{Binding}"
-                                                        Click="OnCleanupStageClick" />
-                                            </StackPanel>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                                <Button x:Name="TestOutputButton"
-                                        Classes="secondary" Padding="12,6"
-                                        Content="Test Output in VLC"
-                                        IsVisible="{Binding IsTestOutputAvailable}"
-                                        Click="OnTestOutputClick" />
-                                <Border Classes="queueItem">
-                                    <StackPanel Spacing="6">
-                                        <TextBlock FontWeight="SemiBold" Text="Failure detail" />
-                                        <TextBlock Classes="muted" Text="{Binding FailurePanelText}" TextWrapping="Wrap" />
-                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                            <TextBlock Classes="muted" VerticalAlignment="Center" Text="{Binding LogFilePath}" TextWrapping="Wrap" />
-                                            <Button x:Name="OpenLogsFolderButton"
-                                                    Grid.Column="1"
-                                                    Classes="secondary"
-                                                    Click="OnOpenLogsFolderClick"
-                                                    Content="Open Logs Folder" />
-                                        </Grid>
-                                    </StackPanel>
-                                </Border>
-                            </StackPanel>
-                        </Border>
-
-                        <Border Classes="card">
-                            <StackPanel Spacing="10">
-                                <Grid ColumnDefinitions="*,Auto,Auto">
-                                    <TextBlock Classes="sectionTitle" Text="Menu Preview" />
-                                    <TextBlock Grid.Column="1" Classes="muted" Text="Downloading thumbnails..."
-                                               IsVisible="{Binding IsPreviewBusy}" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                    <Button x:Name="PreviewMenuButton" Grid.Column="2" Classes="secondary" Click="OnPreviewMenuClick"
-                                            Content="Refresh" IsEnabled="{Binding !IsPreviewBusy}" />
-                                </Grid>
-                                <Image x:Name="MenuPreviewImage"
-                                       Source="{Binding MenuPreviewImage}"
-                                       Stretch="Uniform"
-                                       MaxHeight="360"
-                                       IsVisible="{Binding HasPreviewPages}" />
-                                <TextBlock Classes="muted" Text="{Binding MenuPreviewLabel}"
-                                           IsVisible="{Binding HasPreviewPages}"
-                                           HorizontalAlignment="Center" />
-                                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center"
-                                            IsVisible="{Binding HasPreviewPages}">
-                                    <Button Classes="secondary" Padding="10,4" Content="Prev"
-                                            IsEnabled="{Binding CanPreviewPrev}"
-                                            Click="OnPreviewPrevClick" />
-                                    <Button Classes="secondary" Padding="10,4" Content="Next"
-                                            IsEnabled="{Binding CanPreviewNext}"
-                                            Click="OnPreviewNextClick" />
-                                </StackPanel>
-                                <TextBlock Classes="muted" Text="Click Refresh to generate menu preview from current queue."
-                                           IsVisible="{Binding !HasPreviewPages}"
-                                           TextWrapping="Wrap" />
-                            </StackPanel>
-                        </Border>
-
-                        <Border Classes="card">
-                            <Expander IsExpanded="False">
-                                <Expander.Header>
-                                    <TextBlock Classes="sectionTitle" Text="Tool Paths (Optional Override)" />
-                                </Expander.Header>
-                                <StackPanel Spacing="10" Margin="0,10,0,0">
-                                    <TextBlock Classes="muted" Text="If a tool is missing, browse to its executable. TubeBurn also checks OS default install paths first." TextWrapping="Wrap" />
-
-                                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="8">
-                                        <TextBlock Grid.Row="0" VerticalAlignment="Center" Text="yt-dlp" />
-                                        <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding YtDlpToolPath, Mode=TwoWay}" Watermark="Auto-detect if empty" />
-                                        <Button x:Name="BrowseYtDlpToolButton" Grid.Row="0" Grid.Column="2" Classes="secondary" Tag="yt-dlp" Click="OnBrowseToolPathClick" Content="Browse" />
-
-                                        <TextBlock Grid.Row="1" VerticalAlignment="Center" Text="ffmpeg" />
-                                        <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding FfmpegToolPath, Mode=TwoWay}" Watermark="Auto-detect if empty" />
-                                        <Button x:Name="BrowseFfmpegToolButton" Grid.Row="1" Grid.Column="2" Classes="secondary" Tag="ffmpeg" Click="OnBrowseToolPathClick" Content="Browse" />
-
-                                        <TextBlock Grid.Row="2" VerticalAlignment="Center" Text="dvdauthor" />
-                                        <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding DvdauthorToolPath, Mode=TwoWay}" Watermark="Auto-detect if empty" />
-                                        <Button x:Name="BrowseDvdauthorToolButton" Grid.Row="2" Grid.Column="2" Classes="secondary" Tag="dvdauthor" Click="OnBrowseToolPathClick" Content="Browse" />
-
-                                        <TextBlock Grid.Row="3" VerticalAlignment="Center" Text="mkisofs" />
-                                        <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding MkisofsToolPath, Mode=TwoWay}" Watermark="Auto-detect if empty" />
-                                        <Button x:Name="BrowseMkisofsToolButton" Grid.Row="3" Grid.Column="2" Classes="secondary" Tag="mkisofs" Click="OnBrowseToolPathClick" Content="Browse" />
-
-                                        <TextBlock Grid.Row="4" VerticalAlignment="Center" Text="growisofs" />
-                                        <TextBox Grid.Row="4" Grid.Column="1" Text="{Binding GrowisofsToolPath, Mode=TwoWay}" Watermark="Auto-detect if empty" />
-                                        <Button x:Name="BrowseGrowisofsToolButton" Grid.Row="4" Grid.Column="2" Classes="secondary" Tag="growisofs" Click="OnBrowseToolPathClick" Content="Browse" />
-
-                                        <TextBlock Grid.Row="5" VerticalAlignment="Center" Text="ImgBurn" />
-                                        <TextBox Grid.Row="5" Grid.Column="1" Text="{Binding ImgBurnToolPath, Mode=TwoWay}" Watermark="Auto-detect if empty" />
-                                        <Button x:Name="BrowseImgBurnToolButton" Grid.Row="5" Grid.Column="2" Classes="secondary" Tag="ImgBurn" Click="OnBrowseToolPathClick" Content="Browse" />
-
-                                        <TextBlock Grid.Row="6" VerticalAlignment="Center" Text="vlc" />
-                                        <TextBox Grid.Row="6" Grid.Column="1" Text="{Binding VlcToolPath, Mode=TwoWay}" Watermark="Auto-detect if empty" />
-                                        <Button x:Name="BrowseVlcToolButton" Grid.Row="6" Grid.Column="2" Classes="secondary" Tag="vlc" Click="OnBrowseToolPathClick" Content="Browse" />
-
-                                        <TextBlock Grid.Row="7" VerticalAlignment="Center" Text="tsMuxeR" />
-                                        <TextBox Grid.Row="7" Grid.Column="1" Text="{Binding TsMuxerToolPath, Mode=TwoWay}" Watermark="Auto-detect if empty (Blu-ray only)" />
-                                        <Button x:Name="BrowseTsMuxerToolButton" Grid.Row="7" Grid.Column="2" Classes="secondary" Tag="tsMuxeR" Click="OnBrowseToolPathClick" Content="Browse" />
-                                    </Grid>
-                                </StackPanel>
-                            </Expander>
-                        </Border>
-
-                        <Border Classes="card">
-                            <StackPanel Spacing="10">
-                                <Grid ColumnDefinitions="*,Auto">
-                                    <TextBlock Classes="sectionTitle" Text="Discovered Tools" />
-                                    <Button x:Name="RefreshToolsButton" Grid.Column="1" Classes="secondary" Click="OnDiscoverToolsClick" Content="Refresh" />
-                                </Grid>
-                                <ItemsControl ItemsSource="{Binding ToolStatuses}">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate x:DataType="viewModels:ToolStatusItem">
-                                            <Border Classes="queueItem" Margin="0,0,0,10">
-                                                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
-                                                    <Border Width="10" Height="10" CornerRadius="5" VerticalAlignment="Top"
-                                                            Background="{Binding AccentBrush}" />
-                                                    <StackPanel Grid.Column="1">
-                                                        <TextBlock FontWeight="SemiBold" Text="{Binding Name}" />
-                                                        <TextBlock Classes="muted" Text="{Binding Detail}" TextWrapping="Wrap" />
-                                                    </StackPanel>
-                                                    <TextBlock Grid.Column="2" VerticalAlignment="Center" Text="{Binding Status}" />
-                                                </Grid>
-                                            </Border>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                            </StackPanel>
-                        </Border>
-                    </StackPanel>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </ScrollViewer>
+                                </Flyout>
+                            </Button.Flyout>
+                        </Button>
+                        <Button x:Name="OpenLogsFolderButton" Grid.Column="2" Classes="small" Content="Open logs" Click="OnOpenLogsFolderClick" ToolTip.Tip="{Binding LogFilePath}" />
+                    </Grid>
+                    <ScrollViewer Grid.Row="1" Height="62">
+                        <ItemsControl ItemsSource="{Binding RecentActivity}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="x:String">
+                                    <TextBlock Classes="muted" Text="{Binding}" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding}" Margin="0,0,14,3" />
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
                 </Grid>
-                </StackPanel>
-            </ScrollViewer>
-    </Border>
+            </Grid>
+        </Border>
+
+        <!-- Space on the disc, and the button -->
+        <Border Grid.Row="5" Background="#0E0D0C" Padding="20,14">
+            <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="18">
+                <Panel VerticalAlignment="Center">
+                    <StackPanel Spacing="7" IsVisible="{Binding !ShowBasicProgress}">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="24">
+                            <TextBlock Classes.problem="{Binding IsOverCapacity}" Text="{Binding SpaceText}" />
+                            <TextBlock Grid.Column="1" Classes="muted" Text="{Binding BuildStatus}" TextTrimming="CharacterEllipsis" TextAlignment="Right" VerticalAlignment="Center" ToolTip.Tip="{Binding BuildStatus}" />
+                            <TextBlock Grid.Column="2" Classes="muted" Text="{Binding ProgressOrLength}" VerticalAlignment="Center" />
+                        </Grid>
+                        <app:SpaceGauge Height="8" Segments="{Binding SpaceSegments}" />
+                    </StackPanel>
+                    <StackPanel Spacing="8" IsVisible="{Binding ShowBasicProgress}">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="24">
+                            <TextBlock Classes="heading" Text="{Binding BuildStatus}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Grid.Column="1" Classes="muted" Text="{Binding ProgressOrLength}" />
+                        </Grid>
+                        <ItemsControl ItemsSource="{Binding PipelineStages}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <UniformGrid Rows="1" ColumnSpacing="6" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:PipelineStageItem">
+                                    <StackPanel Spacing="4">
+                                        <ProgressBar Height="8" Value="{Binding BarValue}" IsIndeterminate="{Binding IsWorkingBlind}" Foreground="{Binding AccentBrush}" />
+                                        <TextBlock Classes="muted" Text="{Binding Label}" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Panel>
+                <CheckBox Grid.Column="1" Content="Burn to disc" IsChecked="{Binding BurnEnabled, Mode=TwoWay}" IsVisible="{Binding IsAdvanced}"
+                          ToolTip.Tip="Off: make the disc image without burning it." />
+                <CheckBox Grid.Column="2" Content="Eject when done" IsChecked="{Binding EjectAfterBurn, Mode=TwoWay}" IsVisible="{Binding BurnEnabled}" />
+                <Panel Grid.Column="3" MinWidth="116">
+                    <Button x:Name="BuildAndBurnButton" Classes="primary" Click="OnBuildAndBurnClick" Padding="24,12" FontSize="15" HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Center" IsEnabled="{Binding HasVideos}"
+                            Content="{Binding BurnEnabled, Converter={x:Static vm:BurnButtonLabelConverter.Instance}}" IsVisible="{Binding !IsBusy}" />
+                    <Button x:Name="StopBuildButton" Click="OnStopBuildClick" Content="Stop" Padding="24,12" FontSize="15" HorizontalAlignment="Stretch"
+                            HorizontalContentAlignment="Center" IsVisible="{Binding IsBusy}" />
+                </Panel>
+            </Grid>
+        </Border>
+    </Grid>
 </Window>

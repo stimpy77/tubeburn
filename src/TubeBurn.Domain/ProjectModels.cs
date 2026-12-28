@@ -28,12 +28,15 @@ public static class DiscMedia
             _ => "DVD-5",
         };
 
-        /// <summary>Room for videos. A single-layer Blu-ray holds 25,025,314,816 bytes, some of it for menus.</summary>
+        /// <summary>
+        /// Room for videos; menus and the disc's own files need some too. The smallest discs of each kind hold
+        /// 4,700,372,992 (DVD), 8,543,666,176 (dual layer) and 25,025,314,816 bytes (Blu-ray).
+        /// </summary>
         public long CapacityBytes => kind switch
         {
-            DiscMediaKind.Dvd9 => 8_540_000_000,
+            DiscMediaKind.Dvd9 => 8_520_000_000,
             DiscMediaKind.Bd25 => 24_900_000_000,
-            _ => 4_700_000_000,
+            _ => 4_680_000_000,
         };
     }
 }
@@ -56,6 +59,14 @@ public enum BurnBackendKind
     Spti,
     ImgBurn,
     Drutil,
+}
+
+/// <summary>Where a submenu on the disc comes from.</summary>
+public enum SubmenuKind
+{
+    Channel,
+    Playlist,
+    Custom,
 }
 
 public enum PlaylistHandling
@@ -89,7 +100,9 @@ public sealed record ProjectSettings(
     bool ForceWidescreen = false,
     BurnBackendKind PreferredBurnBackend = BurnBackendKind.Imapi2,
     PlaylistHandling PlaylistHandling = PlaylistHandling.GroupAsChannel,
-    string? TsMuxerToolPath = null);
+    string? TsMuxerToolPath = null,
+    bool? BurnEnabled = null, // null in projects from before these were saved
+    bool? EjectAfterBurn = null);
 
 public sealed record VideoSource(
     string Url,
@@ -99,7 +112,42 @@ public sealed record VideoSource(
     string SourcePath,
     string TranscodedPath,
     long EstimatedSizeBytes = 0,
-    DvdAspectRatio AspectRatio = DvdAspectRatio.Wide16x9);
+    DvdAspectRatio AspectRatio = DvdAspectRatio.Wide16x9,
+    bool IsTitleEdited = false,
+    bool IsMoved = false,
+    string OriginalTitle = "",
+    VideoOrigin? Origin = null);
+
+/// <summary>The channel or playlist of a video that was moved to another submenu, for moving it back.</summary>
+public sealed record VideoOrigin(
+    string Channel = "",
+    string ChannelUrl = "",
+    string PlaylistUrl = "",
+    string PlaylistTitle = "",
+    string PlaylistThumbnailPath = "");
+
+/// <summary>
+/// Videos picked from this computer. Their source path is the viewer's own file, so unlike a
+/// download it must never be deleted, moved or renamed.
+/// </summary>
+public static class LocalVideo
+{
+    private const string Scheme = "file://";
+
+    extension(VideoSource video)
+    {
+        public bool IsLocalFile => IsLocalUrl(video.Url);
+    }
+
+    public static bool IsLocalUrl(string? url) => url?.StartsWith(Scheme, StringComparison.OrdinalIgnoreCase) == true;
+
+    /// <summary>Identifies a file in a project the way a link identifies an online video.</summary>
+    public static string UrlFor(string path)
+    {
+        var escaped = string.Join('/', path.Replace('\\', '/').Split('/').Select(Uri.EscapeDataString));
+        return escaped.StartsWith('/') ? Scheme + escaped : $"{Scheme}/{escaped}";
+    }
+}
 
 public sealed record ChannelProject(
     string Name,
@@ -107,7 +155,9 @@ public sealed record ChannelProject(
     string AvatarImagePath,
     IReadOnlyList<VideoSource> Videos,
     string ChannelUrl = "",
-    string? ChannelNameOverride = null)
+    string? ChannelNameOverride = null,
+    SubmenuKind Kind = SubmenuKind.Channel,
+    string? PictureOverride = null)
 {
     /// <summary>Effective name for disc menus: override if set, otherwise YouTube name.</summary>
     public string DisplayName => ChannelNameOverride ?? Name;

@@ -1,0 +1,22 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="TubeBurn.App.SaveChangesWindow"
+        Title="TubeBurn"
+        Icon="/Assets/tubeburn.ico"
+        Width="420"
+        SizeToContent="Height"
+        CanResize="False"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner"
+        Background="#141312">
+    <StackPanel Margin="24" Spacing="8">
+        <TextBlock x:Name="QuestionText" Foreground="White" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
+        <TextBlock Text="Changes you don't save are lost." Foreground="#ABA39A" TextWrapping="Wrap" />
+        <Grid ColumnDefinitions="Auto,*,Auto,Auto" Margin="0,12,0,0">
+            <Button x:Name="DiscardButton" Content="Don't save" Click="OnDiscardClick" />
+            <Button x:Name="CancelButton" Grid.Column="2" Content="Cancel" Click="OnCancelClick" IsCancel="True" Margin="0,0,8,0" />
+            <Button x:Name="SaveButton" Grid.Column="3" Content="Save" Click="OnSaveClick" IsDefault="True" Background="#FF6A3D" Foreground="#1A0E08"
+                    MinWidth="80" HorizontalContentAlignment="Center" />
+        </Grid>
+    </StackPanel>
+</Window>

@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Diagnostics;
 using System.Text.Json;
 using Avalonia;
@@ -5,6 +7,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
+using Avalonia.VisualTree;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using TubeBurn.App.ViewModels;
@@ -21,20 +24,34 @@ public partial class MainWindow : Window
     private readonly MediaPipelineService _mediaPipelineService = new();
     private readonly AuthoringBackendSelector _backendSelector = new();
     private readonly DiscBurnService _discBurnService = new();
-    private ScrollViewer? _mainScrollViewer;
-    private Vector _savedMainScrollOffset = default;
-    private bool _shouldRestoreMainScrollOffset;
-    private string? _pendingBurnRetryWorkingDirectory;
-    private string? _pendingBurnRetrySignature;
+    private string? _preparedMedia;
+    private string? _preparedFiles;
+    private FinishedDisc? _disc;
+    private bool _burnFailed;
     private CancellationTokenSource? _buildCts;
     private string? _redoStartStage;
+    internal readonly SemaphoreSlim _saving = new(1, 1);
 
     public MainWindow()
     {
         InitializeComponent();
-        _mainScrollViewer = this.FindControl<ScrollViewer>("MainScrollViewer");
-        Activated += OnWindowActivated;
-        Deactivated += OnWindowDeactivated;
+        // Leave room for the window's own buttons.
+        TitleBar.Margin = OperatingSystem.IsMacOS() ? new Thickness(84, 0, 16, 0) : new Thickness(16, 0, 150, 0);
+        _previewTimer.Tick += OnPreviewTimerTick;
+        AddHandler(PointerPressedEvent, OnRowPressed, RoutingStrategies.Tunnel);
+        AddHandler(PointerMovedEvent, OnRowMoved, RoutingStrategies.Tunnel);
+        AddHandler(PointerReleasedEvent, OnRowReleased, RoutingStrategies.Tunnel);
+        PointerCaptureLost += (_, e) =>
+        {
+            if (e.Pointer == _dragPointer)
+                StopDragging();
+        };
+        AddHandler(DragDrop.DragOverEvent, OnFilesDragOver);
+        AddHandler(DragDrop.DropEvent, OnFilesDropped);
+        AddHandler(DragDrop.DragLeaveEvent, OnFilesDragLeave);
+        PendingUrlsTextBox.Watermark = "Paste links here, one per line\n" +
+            (OperatingSystem.IsMacOS() ? "⌘ Return: new line\nReturn: add them" : "Ctrl+Enter: new line\nEnter: add them");
+        PendingUrlsTextBox.AddHandler(KeyDownEvent, OnLinksKeyDown, RoutingStrategies.Tunnel);
         AppLog.Info("Main window initialized.");
     }
 
@@ -42,8 +59,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
-        Activated -= OnWindowActivated;
-        Deactivated -= OnWindowDeactivated;
+        _previewTimer.Stop();
         base.OnClosed(e);
     }
 
@@ -52,6 +68,14 @@ public partial class MainWindow : Window
         base.OnDataContextChanged(e);
         if (DataContext is MainWindowViewModel viewModel)
         {
+            viewModel.IsAdvanced = AppPreferences.Load().IsAdvanced;
+            viewModel.MenusChanged += SchedulePreview;
+            viewModel.PropertyChanged += (_, change) =>
+            {
+                if (change.PropertyName == nameof(MainWindowViewModel.IsAdvanced))
+                    ArrangeColumns();
+            };
+            ArrangeColumns();
             viewModel.SetLogFilePath(AppLog.GetCurrentLogFilePath());
             viewModel.SetAvailableBurnDrives(DiscoverBurnDriveOptions());
             viewModel.SetToolStatuses(_toolDiscoveryService.Discover(viewModel.BuildProject().Settings));
@@ -62,13 +86,13 @@ public partial class MainWindow : Window
     {
         if (!StorageProvider.CanOpen)
         {
-            ViewModel.EndBusy("Open file dialog is not available on this platform.");
+            ViewModel.Notify("Open file dialog is not available on this platform.");
             return;
         }
 
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = "Import URL List",
+            Title = "Import a list of links",
             AllowMultiple = false,
             FileTypeFilter =
             [
@@ -89,95 +113,33 @@ public partial class MainWindow : Window
         await using var stream = await files[0].OpenReadAsync();
         using var reader = new StreamReader(stream);
         var content = await reader.ReadToEndAsync();
+        if (IsLockedByBuild())
+            return;
         ViewModel.ImportUrlsFromText(content);
-        await ExpandPlaylistUrlsInPendingAsync();
-        ViewModel.AddPendingUrlsToQueue();
-        _ = FetchMetadataWithBusyAsync();
+        AddPendingLinks();
     }
 
-    private async void OnAddUrlsClick(object? sender, RoutedEventArgs e)
-    {
-        await ExpandPlaylistUrlsInPendingAsync();
-        ViewModel.AddPendingUrlsToQueue();
-        _ = FetchMetadataWithBusyAsync();
-    }
+    private void OnAddUrlsClick(object? sender, RoutedEventArgs e) => AddPendingLinks();
 
-    private async Task ExpandPlaylistUrlsInPendingAsync()
+    private void AddPendingLinks()
     {
-        var lines = ViewModel.PendingUrls
-            .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-        var playlistUrls = lines.Where(MainWindowViewModel.IsYouTubePlaylistUrl).ToList();
-        if (playlistUrls.Count == 0)
+        if (IsLockedByBuild())
             return;
-
-        var ytDlpResolution = ExternalToolPathResolver.Resolve("yt-dlp", ViewModel.YtDlpToolPath);
-        if (ytDlpResolution.ResolvedPath is not { } ytDlp)
-            return;
-
-        ViewModel.BuildStatus = $"Expanding {playlistUrls.Count} playlist(s)...";
-        ViewModel.ClearPendingPlaylistTags();
-        var groupAsChannel = ViewModel.GroupPlaylistsAsChannels;
-        var workingDir = string.IsNullOrWhiteSpace(ViewModel.OutputFolder) ? Path.GetTempPath() : ViewModel.OutputFolder;
-        var expanded = new List<string>();
-
-        foreach (var line in lines)
-        {
-            if (!MainWindowViewModel.IsYouTubePlaylistUrl(line))
-            {
-                expanded.Add(line);
-                continue;
-            }
-
-            var resolution = await _mediaPipelineService.ResolvePlaylistAsync(line, ytDlp, workingDir, CancellationToken.None);
-
-            if (resolution is null || resolution.VideoUrls.Count == 0)
-            {
-                expanded.Add(line);
-                ViewModel.AddRecentActivity($"Could not expand playlist: {line}");
-                continue;
-            }
-
-            foreach (var videoUrl in resolution.VideoUrls)
-            {
-                expanded.Add(videoUrl);
-                if (groupAsChannel)
-                {
-                    ViewModel.StagePlaylistTag(videoUrl, resolution.PlaylistUrl, resolution.Title, resolution.ThumbnailPath);
-                }
-            }
-
-            var modeLabel = groupAsChannel ? "grouped as channel" : "expanded";
-            ViewModel.AddRecentActivity($"Playlist {modeLabel}: {resolution.Title} ({resolution.VideoUrls.Count} video(s)).");
-        }
-
-        ViewModel.PendingUrls = string.Join(Environment.NewLine, expanded);
-    }
-
-    private async Task FetchMetadataWithBusyAsync()
-    {
-        ViewModel.IsMetadataBusy = true;
-        try
-        {
-            await FetchMetadataForEstimatingItemsAsync();
-        }
-        finally
-        {
-            ViewModel.IsMetadataBusy = false;
-        }
+        ViewModel.AddPendingUrlsToQueue();
+        StartLookups();
     }
 
     private async void OnChooseOutputFolderClick(object? sender, RoutedEventArgs e)
     {
         if (!StorageProvider.CanPickFolder)
         {
-            ViewModel.EndBusy("Folder picker is not available on this platform.");
+            ViewModel.Notify("Folder picker is not available on this platform.");
             return;
         }
 
         var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
         {
-            Title = "Choose Output Folder",
+            Title = "Choose the output folder",
             AllowMultiple = false,
         });
 
@@ -186,28 +148,32 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (folders[0].Path.LocalPath is { } path)
+        if (folders[0].Path.LocalPath is { } path && !IsLockedByBuild())
         {
             ViewModel.SetOutputFolder(path);
         }
     }
 
-    private async void OnBrowseToolPathClick(object? sender, RoutedEventArgs e)
+    private void OnChangeToolClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Control { DataContext: ToolStatusItem tool } button)
+            return;
+        ShowMenu(button,
+            Entry($"Choose {tool.Name}...", () => _ = BrowseToolPathAsync(tool.Name)),
+            Entry("Find it automatically", () => UseToolPath(tool.Name, string.Empty)));
+    }
+
+    private async Task BrowseToolPathAsync(string toolName)
     {
         if (!StorageProvider.CanOpen)
         {
-            ViewModel.EndBusy("Open file dialog is not available on this platform.");
-            return;
-        }
-
-        if (sender is not Control { Tag: string toolName })
-        {
+            ViewModel.Notify("Open file dialog is not available on this platform.");
             return;
         }
 
         var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = $"Select {toolName} executable",
+            Title = $"Where is {toolName}?",
             AllowMultiple = false,
             FileTypeFilter =
             [
@@ -219,19 +185,38 @@ public partial class MainWindow : Window
             ],
         });
 
-        if (files.Count == 0)
-        {
-            return;
-        }
+        if (files.Count > 0 && files[0].TryGetLocalPath() is { Length: > 0 } path)
+            UseToolPath(toolName, path);
+    }
 
-        var selectedPath = files[0].Path.LocalPath;
-        if (string.IsNullOrWhiteSpace(selectedPath))
-        {
-            return;
-        }
-
-        ViewModel.SetToolPath(toolName, selectedPath);
+    private void UseToolPath(string toolName, string path)
+    {
+        ViewModel.SetToolPath(toolName, path);
         ViewModel.SetToolStatuses(_toolDiscoveryService.Discover(ViewModel.BuildProject().Settings));
+        LookUpWithNewTools();
+    }
+
+    /// <summary>Clicking beside a name being typed finishes it.</summary>
+    private void OnWindowPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (e.Source is Visual source && !source.GetSelfAndVisualAncestors().Any(static visual => visual is TextBox))
+            FocusManager?.ClearFocus();
+    }
+
+    protected override void OnSizeChanged(SizeChangedEventArgs e)
+    {
+        base.OnSizeChanged(e);
+        ArrangeColumns();
+    }
+
+    /// <summary>Gives each view its columns, tighter in a small window.</summary>
+    private void ArrangeColumns()
+    {
+        var isAdvanced = (DataContext as MainWindowViewModel)?.IsAdvanced ?? true;
+        var isNarrow = Bounds.Width < 1380;
+        Classes.Set("narrow", isNarrow);
+        ContentGrid.ColumnDefinitions[1].Width = new GridLength(isAdvanced ? isNarrow ? 300 : 316 : 0);
+        ContentGrid.ColumnDefinitions[2].Width = new GridLength(isAdvanced ? isNarrow ? 330 : 372 : isNarrow ? 420 : 480);
     }
 
     private void OnWindowDragStripPointerPressed(object? sender, PointerPressedEventArgs e)
@@ -247,66 +232,43 @@ public partial class MainWindow : Window
         BeginMoveDrag(e);
     }
 
-    private void OnWindowDeactivated(object? sender, EventArgs e)
-    {
-        if (_mainScrollViewer is null)
-        {
-            return;
-        }
-
-        _savedMainScrollOffset = _mainScrollViewer.Offset;
-        _shouldRestoreMainScrollOffset = true;
-    }
-
-    private void OnWindowActivated(object? sender, EventArgs e)
-    {
-        if (!_shouldRestoreMainScrollOffset)
-        {
-            return;
-        }
-
-        Dispatcher.UIThread.Post(
-            () =>
-            {
-                if (_mainScrollViewer is null)
-                {
-                    return;
-                }
-
-                var maxX = Math.Max(0, _mainScrollViewer.Extent.Width - _mainScrollViewer.Viewport.Width);
-                var maxY = Math.Max(0, _mainScrollViewer.Extent.Height - _mainScrollViewer.Viewport.Height);
-                var clampedOffset = new Vector(
-                    Math.Clamp(_savedMainScrollOffset.X, 0, maxX),
-                    Math.Clamp(_savedMainScrollOffset.Y, 0, maxY));
-
-                _mainScrollViewer.Offset = clampedOffset;
-                _shouldRestoreMainScrollOffset = false;
-            },
-            DispatcherPriority.Background);
-    }
-
     private void OnDiscoverToolsClick(object? sender, RoutedEventArgs e)
     {
         ViewModel.SetAvailableBurnDrives(DiscoverBurnDriveOptions());
         var tools = _toolDiscoveryService.Discover(ViewModel.BuildProject().Settings);
         ViewModel.SetToolStatuses(tools);
         ViewModel.ShowCommandPreview([]);
+        LookUpWithNewTools();
         var availableCount = tools.Count(tool => tool.IsAvailable);
         AppLog.Info($"Tool discovery refreshed. Available: {availableCount}/{tools.Count}.");
     }
 
-    private async void OnSaveProjectClick(object? sender, RoutedEventArgs e)
+    /// <summary>Saves to the project's own file, and asks for one only the first time.</summary>
+    private async void OnSaveProjectClick(object? sender, RoutedEventArgs e) => await SaveProjectAsync();
+
+    /// <summary>Another project can't take this one's place while it is being written.</summary>
+    private bool IsStillSaving()
+    {
+        if (_saving.CurrentCount > 0)
+            return false;
+        ViewModel.Notify("The project is still being saved. Try again in a moment.");
+        return true;
+    }
+
+    private async void OnSaveProjectAsClick(object? sender, RoutedEventArgs e) => await SaveProjectAsAsync();
+
+    private async Task SaveProjectAsAsync()
     {
         if (!StorageProvider.CanSave)
         {
-            ViewModel.EndBusy("Save file dialog is not available on this platform.");
+            ViewModel.Notify("Save file dialog is not available on this platform.");
             return;
         }
 
         var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
             Title = "Save TubeBurn Project",
-            SuggestedFileName = "tubeburn-project.json",
+            SuggestedFileName = Path.GetFileName(ViewModel.ProjectPath) ?? $"{MainWindowViewModel.Slugify(ViewModel.ProjectName)}.json",
             DefaultExtension = "json",
             ShowOverwritePrompt = true,
             FileTypeChoices =
@@ -329,16 +291,83 @@ public partial class MainWindow : Window
             return;
         }
 
-        await _projectFileService.SaveAsync(ViewModel.BuildProject(), path);
-        ViewModel.EndBusy($"Project saved to {path}");
-        AppLog.Info($"Project saved: {path}");
+        await SaveProjectAsync(path);
+    }
+
+    /// <summary>
+    /// Saves the project as it is now, to <paramref name="newPath"/> or else to its own file. Saves run one at a time
+    /// and in order. Which file is its own is decided when it is this one's turn, since a "Save as" may come before it.
+    /// </summary>
+    private async Task SaveProjectAsync(string? newPath = null)
+    {
+        FinishTypingName();
+        if (newPath is not null && ViewModel.HasDefaultName)
+            ViewModel.ProjectName = Path.GetFileNameWithoutExtension(newPath);
+        var (project, edits, number) = (ViewModel.BuildProject(forSaving: true), ViewModel.EditCount, ViewModel.ProjectNumber);
+        await _saving.WaitAsync();
+        try
+        {
+            if ((newPath ?? ViewModel.ProjectPath) is { } path)
+            {
+                await _projectFileService.SaveAsync(project, path);
+                AppLog.Info($"Project saved: {path}");
+                if (ViewModel.ProjectNumber != number)
+                    return; // another project was opened or started meanwhile
+                ViewModel.ProjectPath = path;
+                if (ViewModel.EditCount == edits)
+                    ViewModel.MarkSaved(); // nothing changed since
+                ViewModel.Notify($"Saved to {path}");
+                return;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ViewModel.Notify($"Couldn't save the project: {ex.Message}");
+            return;
+        }
+        finally
+        {
+            _saving.Release();
+        }
+        await SaveProjectAsAsync(); // it has no file yet
+    }
+
+    private async void OnNewProjectClick(object? sender, RoutedEventArgs e)
+    {
+        if (IsStillSaving())
+            return;
+        FinishTypingName();
+        var number = ViewModel.ProjectNumber;
+        if (ViewModel.IsEdited)
+        {
+            var answer = await new SaveChangesWindow(ViewModel.ProjectName).ShowDialog<SaveChangesAnswer>(this);
+            if (answer == SaveChangesAnswer.Save)
+            {
+                await SaveProjectAsync();
+                FinishTypingName();
+            }
+            if (answer == SaveChangesAnswer.Cancel || ViewModel.ProjectNumber != number || answer == SaveChangesAnswer.Save && ViewModel.IsEdited)
+                return; // the last when saving failed or was called off
+        }
+        if (IsLockedByBuild())
+            return;
+        ViewModel.StartNewProject();
+        ViewModel.SetToolStatuses(_toolDiscoveryService.Discover(ViewModel.BuildProject().Settings));
+        (_preparedMedia, _preparedFiles, _disc, _burnFailed) = (null, null, null, false);
+    }
+
+    /// <summary>A name that is still being typed counts too.</summary>
+    private void FinishTypingName()
+    {
+        if (FocusManager?.GetFocusedElement() is TextBox name && name.Classes.Contains("name"))
+            FocusManager.ClearFocus();
     }
 
     private async void OnLoadProjectClick(object? sender, RoutedEventArgs e)
     {
         if (!StorageProvider.CanOpen)
         {
-            ViewModel.EndBusy("Open file dialog is not available on this platform.");
+            ViewModel.Notify("Open file dialog is not available on this platform.");
             return;
         }
 
@@ -367,13 +396,28 @@ public partial class MainWindow : Window
             return;
         }
 
-        var project = await _projectFileService.LoadAsync(path);
-        ViewModel.LoadProject(project);
+        TubeBurnProject project;
+        try
+        {
+            project = await _projectFileService.LoadAsync(path);
+            if (IsStillSaving() || IsLockedByBuild())
+                return;
+            ViewModel.LoadProject(project);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        {
+            ViewModel.Notify($"Couldn't open {Path.GetFileName(path)}: {ex.Message}");
+            return;
+        }
+        if (ViewModel.HasDefaultName)
+            ViewModel.ProjectName = Path.GetFileNameWithoutExtension(path);
+        ViewModel.ProjectPath = path;
+        ViewModel.MarkSaved();
         ViewModel.SetToolStatuses(_toolDiscoveryService.Discover(ViewModel.BuildProject().Settings));
         ViewModel.RefreshEstimatedSizesFromDisk();
-        ClearPendingBurnRetryContext();
+        (_preparedMedia, _preparedFiles, _disc, _burnFailed) = (null, null, null, false);
         AppLog.Info($"Project loaded: {path}");
-        _ = FetchMetadataWithBusyAsync();
+        StartLookups();
     }
 
     private void OnStopBuildClick(object? sender, RoutedEventArgs e)
@@ -387,151 +431,107 @@ public partial class MainWindow : Window
     {
         ViewModel.SetAvailableBurnDrives(DiscoverBurnDriveOptions());
         AppLog.Info($"Build requested. Queue count: {ViewModel.Queue.Count}.");
-        if (ViewModel.Queue.Count == 0)
+        await RunBuildAsync(async cancellationToken =>
         {
-            ViewModel.EndBusy("Add at least one URL before building.");
-            AppLog.Warn("Build blocked: queue is empty.");
-            return;
-        }
-
-        var project = ViewModel.BuildProject();
-        var estimatedBytes = project.Channels.SelectMany(channel => channel.Videos).Sum(video => video.EstimatedSizeBytes);
-        var capacityBytes = project.Settings.MediaKind.CapacityBytes;
-        var discLabel = project.Settings.MediaKind.DisplayName;
-        if (estimatedBytes > capacityBytes)
-        {
-            // Pre-build estimate may be inaccurate — warn but don't block.
-            // The post-transcode check with actual file sizes is the real gate.
-            AppLog.Warn($"Pre-build estimate over capacity ({estimatedBytes / 1_000_000_000d:0.00} GB > {capacityBytes / 1_000_000_000d:0.00} GB). Proceeding — will re-check after transcode.");
-            ViewModel.AddRecentActivity($"Estimate near/over {discLabel} capacity — will verify after transcode.");
-        }
-
-        var toolStatuses = _toolDiscoveryService.Discover(project.Settings);
-        ViewModel.SetToolStatuses(toolStatuses);
-
-        if (TryGetReusableBurnWorkingDirectory(project, out var retryWorkingDirectory))
-        {
-            ViewModel.PrepareBurnRetry(retryWorkingDirectory);
-            AppLog.Info($"Burn retry requested. Reusing authored artifacts from {retryWorkingDirectory}.");
-            await ExecuteBurnStageAsync(project, retryWorkingDirectory, markBurnStageStarted: false);
-            return;
-        }
-
-        _buildCts?.Dispose();
-        _buildCts = new CancellationTokenSource();
-        var cancellationToken = _buildCts.Token;
-
-        ViewModel.BeginBuild();
-        AppLog.Info("Build started. Tool discovery completed.");
-
-        var workingDirectory = Path.Combine(
-            project.Settings.OutputDirectory,
-            ".tubeburn",
-            DateTime.Now.ToString("yyyyMMdd-HHmmss"));
-
-        try
-        {
-            Directory.CreateDirectory(workingDirectory);
-            await _projectFileService.SaveAsync(project, Path.Combine(workingDirectory, "project-state.json"));
-            AppLog.Info($"Working directory prepared: {workingDirectory}");
-
-            var canRunMediaPipeline = toolStatuses
-                .Where(tool => tool.ToolName is "yt-dlp" or "ffmpeg")
-                .All(tool => tool.IsAvailable);
-
-            if (canRunMediaPipeline)
+            var project = ViewModel.BuildProject();
+            var (estimated, capacity) = (SizeOf(project), project.Settings.MediaKind.CapacityBytes);
+            if (estimated > capacity)
             {
-                AppLog.Info("Media pipeline starting.");
-                var mediaResult = await _mediaPipelineService.ExecuteAsync(
-                    project,
-                    workingDirectory,
-                    progress => Dispatcher.UIThread.Post(() => ApplyMediaProgress(progress)),
-                    cancellationToken);
-
-                if (!mediaResult.Succeeded)
-                {
-                    ViewModel.MarkMediaPreparationFailed(mediaResult.FailedStage ?? "Download", mediaResult.Summary, mediaResult.FailedUrl);
-                    AppLog.Warn($"Media pipeline failed: {mediaResult.Summary}");
-                    return;
-                }
-
-                AppLog.Info("Media pipeline completed.");
-            }
-            else
-            {
-                var missingPreparedMedia = project.Videos
-                    .Where(video => !File.Exists(video.SourcePath) || !File.Exists(video.TranscodedPath))
-                    .Select(video => video.Title)
-                    .ToList();
-
-                if (missingPreparedMedia.Count > 0)
-                {
-                    var message = $"yt-dlp/ffmpeg unavailable and prepared media is missing for: {string.Join(", ", missingPreparedMedia)}";
-                    ViewModel.MarkMediaPreparationFailed("Download", message, null);
-                    AppLog.Warn(message);
-                    return;
-                }
-
-                ViewModel.NoteMediaPreparationSkipped("Using existing source/transcoded media because yt-dlp/ffmpeg are unavailable.");
-                ViewModel.RefreshEstimatedSizesFromDisk();
-                AppLog.Warn("Media pipeline bypassed; existing prepared media detected.");
+                // Pre-build estimate may be inaccurate — warn but don't block.
+                // The post-transcode check with actual file sizes is the real gate.
+                AppLog.Warn($"Pre-build estimate over capacity ({estimated / 1e9:0.00} GB > {capacity / 1e9:0.00} GB). Proceeding — will re-check after transcode.");
+                ViewModel.AddRecentActivity($"Estimate near/over {project.Settings.MediaKind.DisplayName} capacity — will verify after transcode.");
             }
 
-            // Re-estimate sizes from actual transcoded files and re-check disc capacity.
-            ViewModel.RefreshEstimatedSizesFromDisk();
-            project = ViewModel.BuildProject();
-            var actualBytes = project.Channels.SelectMany(ch => ch.Videos).Sum(v => v.EstimatedSizeBytes);
-            if (actualBytes > capacityBytes)
+            var tools = _toolDiscoveryService.Discover(project.Settings);
+            ViewModel.SetToolStatuses(tools);
+
+            // After a failed burn, the disc doesn't have to be made again.
+            if (_burnFailed && ViewModel.BurnEnabled && FindDiscFor(project) is { } directory)
             {
-                ViewModel.MarkOverCapacityBlocked(actualBytes, capacityBytes, discLabel);
-                AppLog.Warn($"Build blocked after transcode: over capacity. Actual={actualBytes}, Capacity={capacityBytes}, Disc={discLabel}.");
+                ViewModel.PrepareBurnRetry(directory);
+                AppLog.Info($"Burn retry requested. Reusing authored artifacts from {directory}.");
+                await ExecuteBurnStageAsync(project, directory, markBurnStageStarted: false, cancellationToken);
                 return;
             }
-            await _projectFileService.SaveAsync(project, Path.Combine(workingDirectory, "project-state.json"));
 
-            // Ensure channel banners/avatars are downloaded before authoring so menus have images.
-            await EnsureThumbnailsDownloadedAsync();
-            // Re-snapshot project to pick up any newly-downloaded image paths.
-            project = ViewModel.BuildProject();
+            ViewModel.BeginBuild();
+            AppLog.Info("Build started. Tool discovery completed.");
+            await ExecuteFromStageAsync("Download", tools, cancellationToken);
+        });
+    }
 
-            ViewModel.MarkAuthoringStarted();
-            AppLog.Info("Authoring started.");
+    private async void OnRedoStageClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: PipelineStageItem stage })
+            return;
 
-            var canRunExternalAuthoring = toolStatuses
-                .Where(tool => tool.ToolName is "dvdauthor")
-                .All(tool => tool.IsAvailable);
-            if (project.Settings.PreferExternalAuthoring && !canRunExternalAuthoring)
-            {
-                project = project with
-                {
-                    Settings = project.Settings with { PreferExternalAuthoring = false },
-                };
-                AppLog.Warn("External authoring tools missing; falling back to native backend.");
-            }
-
-            var backend = _backendSelector.Select(project.Settings);
-            var result = await backend.AuthorAsync(new DvdBuildRequest(project, workingDirectory), cancellationToken);
-            ViewModel.ApplyBuildResult(result, workingDirectory);
-            if (result.Status is AuthoringResultStatus.Failed or AuthoringResultStatus.Planned)
-            {
-                AppLog.Warn($"Authoring incomplete ({result.Backend}, {result.Status}): {result.Summary}");
-            }
-            else
-            {
-                AppLog.Info($"Authoring completed with status {result.Status} ({result.Backend}): {result.Summary}");
-            }
-
-            if (result.Status == AuthoringResultStatus.Succeeded && ViewModel.BurnEnabled)
-            {
-                await ExecuteBurnStageAsync(project, workingDirectory, markBurnStageStarted: true);
-            }
-            else if (result.Status == AuthoringResultStatus.Succeeded)
-            {
-                ViewModel.EndBusy("Build completed. Burn skipped (toggle is off).");
-                AppLog.Info("Build completed. Burn stage skipped by user toggle.");
-            }
+        if (stage.Name == "Burn" && !ViewModel.BurnEnabled)
+        {
+            ViewModel.BuildStatus = "Turn on \"Burn to disc\" first.";
+            return;
         }
-        catch (OperationCanceledException)
+
+        await RunBuildAsync(async cancellationToken =>
+        {
+            // Re-snapshot project with current UI settings (picks up any changes)
+            var project = ViewModel.BuildProject();
+            var tools = _toolDiscoveryService.Discover(project.Settings);
+            ViewModel.SetToolStatuses(tools);
+
+            // A step can only be repeated by itself if what the earlier ones made still matches the project.
+            var start = stage.Name;
+            if (start == "Burn" && FindDiscFor(project) is null || start == "Author" && !IsMediaReadyFor(project))
+            {
+                start = "Download";
+                ViewModel.AddRecentActivity("The project changed since that step, so the disc is made again from the start.");
+            }
+
+            _redoStartStage = start;
+            try
+            {
+                ViewModel.ResetStagesFrom(start);
+                ViewModel.BuildStatus = $"Re-running from {start}...";
+                ViewModel.AddRecentActivity($"Redo triggered from {start} stage (settings refreshed).");
+                await ExecuteFromStageAsync(start, tools, cancellationToken);
+            }
+            finally
+            {
+                _redoStartStage = null;
+            }
+        });
+    }
+
+    /// <summary>Runs one build at a time, with Stop working from the first moment.</summary>
+    private async Task RunBuildAsync(Func<CancellationToken, Task> build)
+    {
+        if (ViewModel.IsBusy)
+            return;
+        using var cancellation = new CancellationTokenSource();
+        _buildCts = cancellation;
+        ViewModel.IsBusy = true;
+        try
+        {
+            LookUpWithNewTools();
+            // Trouble reading a link may have been temporary.
+            foreach (var item in ViewModel.Queue.Where(static item => item.Status == "Can't read" && !item.WaitsForTool).ToList())
+                LookUpAgain(item);
+            if (!_lookups.IsCompleted)
+            {
+                // A link may still turn out to be a playlist.
+                ViewModel.BuildStatus = "Reading the links first.";
+                await _lookups.WaitAsync(cancellation.Token);
+            }
+            cancellation.Token.ThrowIfCancellationRequested();
+            if (ViewModel.Queue.Count == 0)
+            {
+                ViewModel.EndBusy("Add at least one video first.");
+                AppLog.Warn("Build blocked: queue is empty.");
+                return;
+            }
+            await build(cancellation.Token);
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
             ViewModel.EndBusy("Build stopped by user.");
             AppLog.Info("Build stopped by user.");
@@ -543,353 +543,313 @@ public partial class MainWindow : Window
         }
         finally
         {
-            _buildCts?.Dispose();
             _buildCts = null;
+            ViewModel.IsBusy = false;
         }
     }
 
-    private async Task ExecuteBurnStageAsync(TubeBurnProject project, string workingDirectory, bool markBurnStageStarted)
+    private static long SizeOf(TubeBurnProject project) => project.Videos.Sum(static video => video.EstimatedSizeBytes);
+
+    private static bool IsAvailable(IReadOnlyList<ToolAvailability> tools, string name) =>
+        tools.Any(tool => tool.ToolName == name && tool.IsAvailable);
+
+    private async Task ExecuteFromStageAsync(string startStage, IReadOnlyList<ToolAvailability> tools, CancellationToken cancellationToken)
     {
+        var project = ViewModel.BuildProject();
+        if (startStage == "Burn")
+        {
+            if (FindDiscFor(project) is { } finished)
+                await ExecuteBurnStageAsync(project, finished, markBurnStageStarted: true, cancellationToken);
+            return;
+        }
+
+        // Before anything else, since a picture's lookup can also tell which channel a video belongs to.
+        await EnsureThumbnailsDownloadedAsync(cancellationToken);
+        await OpenRemainingPlaylistsAsync(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        project = ViewModel.BuildProject();
+
+        if (startStage == "Author" && !IsMediaReadyFor(project))
+            startStage = "Download";
+
+        var workingDirectory = NewWorkingDirectory(project);
+        AppLog.Info($"Working directory prepared: {workingDirectory}");
+        try
+        {
+            await _projectFileService.SaveAsync(project, Path.Combine(workingDirectory, "project-state.json"), cancellationToken);
+            if (startStage != "Author")
+            {
+                if (await PrepareMediaAsync(project, startStage, workingDirectory, tools, cancellationToken) is not { } prepared)
+                    return;
+                project = prepared;
+                await _projectFileService.SaveAsync(project, Path.Combine(workingDirectory, "project-state.json"), cancellationToken);
+            }
+
+            if (!await AuthorDiscAsync(project, workingDirectory, tools, cancellationToken))
+                return;
+        }
+        finally
+        {
+            // Everything here so far is TubeBurn's, also after a failure. Later the user may add files.
+            new MadeFiles(project.Settings.OutputDirectory).Record(Directory.EnumerateFiles(workingDirectory, "*", SearchOption.AllDirectories));
+        }
+
+        if (ViewModel.BurnEnabled)
+        {
+            await ExecuteBurnStageAsync(project, workingDirectory, markBurnStageStarted: true, cancellationToken);
+        }
+        else
+        {
+            ViewModel.EndBusy("Build completed. The disc was not burned because \"Burn to disc\" is off.");
+            AppLog.Info("Build completed. Burn stage skipped by user toggle.");
+        }
+    }
+
+    private static string NewWorkingDirectory(TubeBurnProject project)
+    {
+        var name = Path.Combine(project.Settings.OutputDirectory, ".tubeburn", $"{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..6]}");
+        Directory.CreateDirectory(name);
+        return name;
+    }
+
+    /// <summary>Downloads and converts the videos. Returns the project with what that found out, or null if it failed.</summary>
+    private async Task<TubeBurnProject?> PrepareMediaAsync(
+        TubeBurnProject project, string startStage, string workingDirectory, IReadOnlyList<ToolAvailability> tools, CancellationToken cancellationToken)
+    {
+        _preparedMedia = _preparedFiles = null;
+        if (!IsAvailable(tools, "ffmpeg"))
+        {
+            ViewModel.MarkMediaPreparationFailed("Download", "ffmpeg is needed to convert the videos and make the menus.", null);
+            AppLog.Warn("Build blocked: ffmpeg is unavailable.");
+            return null;
+        }
+
+        if (startStage == "Transcode")
+        {
+            // Make every file again.
+            var transcoded = Path.Combine(project.Settings.OutputDirectory, "transcoded");
+            var manifest = TranscodeManifest.Load(transcoded);
+            manifest.Invalidate();
+            manifest.Save(transcoded);
+        }
+
+        // Without yt-dlp, videos that were downloaded before can still be used.
+        var skipDownload = startStage == "Transcode" || !IsAvailable(tools, "yt-dlp") && project.Videos.Any(static video => !video.IsLocalFile);
+        for (var attempt = 0; ; attempt++)
+        {
+            var signature = MediaSignature(project);
+            AppLog.Info($"Media pipeline starting (from {startStage}, skipDownload={skipDownload}).");
+            var result = await _mediaPipelineService.ExecuteAsync(
+                project, workingDirectory,
+                progress => Dispatcher.UIThread.Post(() => ApplyMediaProgress(progress)),
+                cancellationToken, skipDownload);
+            if (!result.Succeeded)
+            {
+                ViewModel.MarkMediaPreparationFailed(result.FailedStage ?? "Download", result.Summary, result.FailedUrl);
+                AppLog.Warn($"Media pipeline failed: {result.Summary}");
+                return null;
+            }
+
+            // Let the progress reports above arrive first; they carry titles and lengths.
+            await Dispatcher.UIThread.InvokeAsync(static () => { }, DispatcherPriority.Background);
+            var updated = ViewModel.BuildProject();
+            if (MediaSignature(updated) == signature)
+            {
+                project = updated;
+                (_preparedMedia, _preparedFiles) = (signature, FileVersions(project));
+                break;
+            }
+            if (MediaSignature(updated, withSubmenus: false) != MediaSignature(project, withSubmenus: false) || attempt == 2)
+            {
+                ViewModel.EndBusy("The project or one of its files changed while the disc was being made. Start again to use the changes.");
+                return null;
+            }
+            // A video turned out to belong to another channel, whose videos may have another shape.
+            project = updated;
+            skipDownload = true;
+        }
+        AppLog.Info("Media pipeline completed.");
+
+        // Re-check the disc's capacity with actual file sizes.
+        ViewModel.RefreshEstimatedSizesFromDisk();
+        project = ViewModel.BuildProject();
+        var (actual, kind) = (SizeOf(project), project.Settings.MediaKind);
+        if (actual > kind.CapacityBytes)
+        {
+            ViewModel.MarkOverCapacityBlocked(actual, kind.CapacityBytes, kind.DisplayName);
+            AppLog.Warn($"Build blocked after transcode: over capacity. Actual={actual}, Capacity={kind.CapacityBytes}, Disc={kind.DisplayName}.");
+            return null;
+        }
+        return project;
+    }
+
+    private async Task<bool> AuthorDiscAsync(
+        TubeBurnProject project, string workingDirectory, IReadOnlyList<ToolAvailability> tools, CancellationToken cancellationToken)
+    {
+        ViewModel.MarkAuthoringStarted();
+        AppLog.Info("Authoring started.");
+        _disc = null;
+        _burnFailed = false;
+        if (project.Settings.PreferExternalAuthoring && !IsAvailable(tools, "dvdauthor"))
+        {
+            project = project with { Settings = project.Settings with { PreferExternalAuthoring = false } };
+            AppLog.Warn("External authoring tools missing; falling back to native backend.");
+        }
+
+        var signature = _preparedMedia + MenuSignature(project); // before authoring, in case a picture is replaced meanwhile
+        var pictures = PictureVersions(project);
+        AuthoringResult result;
+        if (!IsAvailable(tools, "ffmpeg") && (!project.Settings.PreferExternalAuthoring || project.Settings.MediaKind.IsBluray))
+        {
+            // Without this, the disc would come out without menus.
+            result = new AuthoringResult(AuthoringBackendKind.NativePort, AuthoringResultStatus.Failed, "ffmpeg is needed to make the disc's menus.", [], []);
+        }
+        else
+        {
+            result = await _backendSelector.Select(project.Settings).AuthorAsync(new DvdBuildRequest(project, workingDirectory), cancellationToken);
+        }
+
+        ViewModel.ApplyBuildResult(result, workingDirectory);
+        if (result.Status != AuthoringResultStatus.Succeeded)
+        {
+            AppLog.Warn($"Authoring incomplete ({result.Backend}, {result.Status}): {result.Summary}");
+            return false;
+        }
+        AppLog.Info($"Authoring completed with status {result.Status} ({result.Backend}): {result.Summary}");
+        _disc = new FinishedDisc(workingDirectory, signature, DiscVersion(workingDirectory), pictures);
+        return true;
+    }
+
+    private async Task ExecuteBurnStageAsync(TubeBurnProject project, string workingDirectory, bool markBurnStageStarted, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!ViewModel.BurnEnabled)
+        {
+            ViewModel.EndBusy("The disc was not burned because \"Burn to disc\" is off.");
+            return;
+        }
         if (markBurnStageStarted)
         {
             ViewModel.MarkBurnStarted();
             AppLog.Info("Burn stage started.");
         }
 
-        var burnCt = _buildCts?.Token ?? CancellationToken.None;
-        var burnResult = await _discBurnService.BurnAsync(workingDirectory, project.Settings, burnCt);
+        var image = Path.Combine(workingDirectory, "tubeburn.iso");
+        var hadImage = File.Exists(image);
+        var burnResult = await _discBurnService.BurnAsync(workingDirectory, project.Settings, cancellationToken);
+        if (!hadImage)
+            new MadeFiles(project.Settings.OutputDirectory).Record(image); // some drives need one made first
+        if (_disc?.Directory == workingDirectory)
+            _disc = _disc with { Version = DiscVersion(workingDirectory) }; // burning may have made the image
         ViewModel.ApplyBurnResult(burnResult);
         AppLog.Info($"Burn stage outcome {burnResult.Outcome}: {burnResult.Summary}");
+        _burnFailed = burnResult.Outcome == DiscBurnOutcome.Failed;
 
         if (burnResult.Outcome == DiscBurnOutcome.Succeeded)
         {
-            ClearPendingBurnRetryContext();
             if (ViewModel.EjectAfterBurn)
             {
                 AppLog.Info("Ejecting disc after successful burn.");
                 DiscBurnService.EjectDrive(project.Settings.BurnDevice);
             }
-            if (TryClearDirectoryContents(project.Settings.OutputDirectory, out var cleanupError))
+            try
             {
-                AppLog.Info($"Output folder cleaned after successful burn: {project.Settings.OutputDirectory}");
+                ViewModel.ClearBuildFiles(project.Settings.OutputDirectory);
+                AppLog.Info($"Working files removed after successful burn: {project.Settings.OutputDirectory}");
             }
-            else if (!string.IsNullOrWhiteSpace(cleanupError))
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                AppLog.Warn($"Burn succeeded but output folder cleanup failed: {cleanupError}");
+                AppLog.Warn($"Burn succeeded but removing working files failed: {ex.Message}");
             }
-
-            return;
         }
-
-        if (burnResult.Outcome == DiscBurnOutcome.Failed)
+        else if (_burnFailed)
         {
-            SetPendingBurnRetryContext(project, workingDirectory);
             AppLog.Warn($"Burn failed. Retry is available without restarting earlier stages. Artifacts: {workingDirectory}");
         }
     }
 
-    private static bool TryClearDirectoryContents(string directoryPath, out string? error)
+    // ---- telling whether what was made before still matches the project ----
+
+    /// <summary>The folder of the finished disc, if it holds exactly this project.</summary>
+    private string? FindDiscFor(TubeBurnProject project) =>
+        _disc is { } disc &&
+        disc.Signature == MediaSignature(project) + MenuSignature(project) &&
+        (File.Exists(Path.Combine(disc.Directory, "tubeburn.iso")) || Directory.Exists(Path.Combine(disc.Directory, "VIDEO_TS"))) &&
+        disc.Version == DiscVersion(disc.Directory) &&
+        // Pictures that are gone were cleaned up after a burn; the disc still has them.
+        PictureVersions(project).All(picture => picture.Value is null || disc.Pictures.GetValueOrDefault(picture.Key) == picture.Value)
+            ? disc.Directory
+            : null;
+
+    private bool IsMediaReadyFor(TubeBurnProject project) =>
+        _preparedMedia == MediaSignature(project) && project.Videos.All(static video => File.Exists(video.TranscodedPath)) &&
+        _preparedFiles == FileVersions(project);
+
+    /// <summary>Tells whether any of the converted files was replaced.</summary>
+    private static string FileVersions(TubeBurnProject project) => string.Join('|', project.Videos
+        .OrderBy(static video => video.Url, StringComparer.Ordinal)
+        .Select(static video => FileVersion(video.TranscodedPath) + FileVersion(Path.ChangeExtension(video.TranscodedPath, ".clpi"))));
+
+    /// <summary>The pictures on the menus, to tell whether any was replaced.</summary>
+    private static Dictionary<string, string?> PictureVersions(TubeBurnProject project) => project.Channels
+        .SelectMany(static channel => channel.Videos.Select(static video => video.ThumbnailPath).Append(channel.AvatarImagePath).Append(channel.BannerImagePath))
+        .Where(static path => !string.IsNullOrWhiteSpace(path))
+        .Distinct(StringComparer.Ordinal)
+        .ToDictionary(static path => path, FileVersion);
+
+    /// <summary>Tells whether anything in a finished disc was replaced.</summary>
+    private static string DiscVersion(string directory)
     {
-        error = null;
-
-        if (string.IsNullOrWhiteSpace(directoryPath))
-        {
-            error = "Output directory is empty.";
-            return false;
-        }
-
-        if (!Directory.Exists(directoryPath))
-        {
-            Directory.CreateDirectory(directoryPath);
-            return true;
-        }
-
-        try
-        {
-            foreach (var file in Directory.EnumerateFiles(directoryPath))
-            {
-                File.Delete(file);
-            }
-
-            foreach (var childDirectory in Directory.EnumerateDirectories(directoryPath))
-            {
-                // Preserve .tubeburn/ so authored VIDEO_TS output survives for burn redo.
-                if (Path.GetFileName(childDirectory) == ".tubeburn")
-                    continue;
-                Directory.Delete(childDirectory, recursive: true);
-            }
-
-            return true;
-        }
-        catch (Exception ex)
-        {
-            error = ex.Message;
-            return false;
-        }
+        var folder = Path.Combine(directory, "VIDEO_TS");
+        var files = Directory.Exists(folder) ? Directory.EnumerateFiles(folder).Order(StringComparer.Ordinal) : Enumerable.Empty<string>();
+        return string.Join('|', files.Prepend(Path.Combine(directory, "tubeburn.iso")).Select(FileVersion));
     }
 
-    private void SetPendingBurnRetryContext(TubeBurnProject project, string workingDirectory)
+    /// <summary>Everything that decides what the converted videos look like.</summary>
+    private static string MediaSignature(TubeBurnProject project, bool withSubmenus = true)
     {
-        _pendingBurnRetryWorkingDirectory = workingDirectory;
-        _pendingBurnRetrySignature = CreateBurnRetrySignature(project);
-    }
-
-    private void ClearPendingBurnRetryContext()
-    {
-        _pendingBurnRetryWorkingDirectory = null;
-        _pendingBurnRetrySignature = null;
-    }
-
-    private bool TryGetReusableBurnWorkingDirectory(TubeBurnProject project, out string workingDirectory)
-    {
-        workingDirectory = string.Empty;
-        if (string.IsNullOrWhiteSpace(_pendingBurnRetryWorkingDirectory) ||
-            string.IsNullOrWhiteSpace(_pendingBurnRetrySignature))
+        var settings = project.Settings;
+        return JsonSerializer.Serialize(new
         {
-            return false;
-        }
-
-        if (!string.Equals(_pendingBurnRetrySignature, CreateBurnRetrySignature(project), StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        if (!Directory.Exists(_pendingBurnRetryWorkingDirectory))
-        {
-            return false;
-        }
-
-        var hasArtifacts =
-            File.Exists(Path.Combine(_pendingBurnRetryWorkingDirectory, "tubeburn.iso")) ||
-            Directory.Exists(Path.Combine(_pendingBurnRetryWorkingDirectory, "VIDEO_TS"));
-        if (!hasArtifacts)
-        {
-            return false;
-        }
-
-        workingDirectory = _pendingBurnRetryWorkingDirectory;
-        return true;
-    }
-
-    private static string CreateBurnRetrySignature(TubeBurnProject project)
-    {
-        var settingsSignature = string.Join(
-            '|',
-            project.Settings.Standard,
-            project.Settings.MediaKind,
-            project.Settings.PreferExternalAuthoring,
-            project.Settings.OutputDirectory,
-            project.Settings.EndOfVideoAction,
-            project.Settings.NextChapterAction,
-            project.Videos.Count);
-
-        var videoSignature = string.Join(
-            "||",
-            project.Videos
-                .Select(video => $"{video.Url}|{video.SourcePath}|{video.TranscodedPath}")
-                .OrderBy(static value => value, StringComparer.OrdinalIgnoreCase));
-
-        return $"{settingsSignature}::{videoSignature}";
-    }
-
-    private async void OnRedoStageClick(object? sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { Tag: PipelineStageItem stage })
-            return;
-
-        if (stage.Name == "Burn" && !ViewModel.BurnEnabled)
-        {
-            ViewModel.BuildStatus = "Enable 'Burn Disc' toggle first.";
-            return;
-        }
-
-        // Re-snapshot project with current UI settings (picks up any changes)
-        var project = ViewModel.BuildProject();
-        var tools = _toolDiscoveryService.Discover(project.Settings);
-        ViewModel.SetToolStatuses(tools);
-
-        // Reset this stage and everything after it
-        _redoStartStage = stage.Name;
-        ViewModel.ResetStagesFrom(stage.Name);
-        ViewModel.IsBusy = true;
-        ViewModel.BuildStatus = $"Re-running from {stage.Name}...";
-        ViewModel.AddRecentActivity($"Redo triggered from {stage.Name} stage (settings refreshed).");
-
-        _buildCts?.Dispose();
-        _buildCts = new CancellationTokenSource();
-        var cancellationToken = _buildCts.Token;
-
-        try
-        {
-            await ExecuteFromStageAsync(stage.Name, project, tools, cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            ViewModel.EndBusy("Build stopped by user.");
-            AppLog.Info("Build stopped by user.");
-        }
-        catch (Exception ex)
-        {
-            ViewModel.EndBusy($"Build failed: {ex.Message}");
-            AppLog.Error("Redo build flow threw an exception.", ex);
-        }
-        finally
-        {
-            _redoStartStage = null;
-            _buildCts?.Dispose();
-            _buildCts = null;
-        }
-    }
-
-    private async Task ExecuteFromStageAsync(
-        string startStage, TubeBurnProject project,
-        IReadOnlyList<ToolAvailability> toolStatuses, CancellationToken cancellationToken)
-    {
-        var stageOrder = new[] { "Download", "Transcode", "Author", "Burn" };
-        var startIndex = Array.IndexOf(stageOrder, startStage);
-        if (startIndex < 0)
-            return;
-
-        // Determine or create working directory
-        var workingDirectory = ViewModel.LastAuthoredWorkingDirectory;
-        if (string.IsNullOrEmpty(workingDirectory) || startIndex < 2)
-        {
-            // For Download/Transcode redo we need a fresh working directory for authoring later
-            workingDirectory = Path.Combine(
-                project.Settings.OutputDirectory,
-                ".tubeburn",
-                DateTime.Now.ToString("yyyyMMdd-HHmmss"));
-            Directory.CreateDirectory(workingDirectory);
-        }
-
-        await _projectFileService.SaveAsync(project, Path.Combine(workingDirectory, "project-state.json"));
-
-        // Download / Transcode (media pipeline handles both)
-        if (startIndex <= 1)
-        {
-            var canRunMediaPipeline = toolStatuses
-                .Where(tool => tool.ToolName is "yt-dlp" or "ffmpeg")
-                .All(tool => tool.IsAvailable);
-
-            if (canRunMediaPipeline)
-            {
-                // If redoing transcode only, delete the transcode manifest so files get re-encoded
-                if (startIndex == 1)
+            settings.Standard, settings.MediaKind, settings.VideoBitrateKbps, settings.OutputDirectory,
+            settings.NormalizeResolution, settings.NormalizeVignette, settings.ForceWidescreen,
+            IsExternal = settings.PreferExternalAuthoring && !settings.MediaKind.IsBluray,
+            Videos = project.Channels
+                .SelectMany(channel => channel.Videos.Select(video => new
                 {
-                    var manifestPath = Path.Combine(project.Settings.OutputDirectory, "transcoded", "manifest.json");
-                    if (File.Exists(manifestPath))
-                        File.Delete(manifestPath);
-                }
-
-                var transcodeOnly = startIndex == 1;
-                AppLog.Info($"Media pipeline starting (from {startStage}, skipDownload={transcodeOnly}).");
-                var mediaResult = await _mediaPipelineService.ExecuteAsync(
-                    project,
-                    workingDirectory,
-                    progress => Dispatcher.UIThread.Post(() => ApplyMediaProgress(progress)),
-                    cancellationToken,
-                    skipDownload: transcodeOnly);
-
-                if (!mediaResult.Succeeded)
-                {
-                    ViewModel.MarkMediaPreparationFailed(mediaResult.FailedStage ?? "Download", mediaResult.Summary, mediaResult.FailedUrl);
-                    AppLog.Warn($"Media pipeline failed: {mediaResult.Summary}");
-                    return;
-                }
-
-                AppLog.Info("Media pipeline completed.");
-            }
-            else
-            {
-                var missingMedia = project.Videos
-                    .Where(v => !File.Exists(v.SourcePath) || !File.Exists(v.TranscodedPath))
-                    .Select(v => v.Title)
-                    .ToList();
-
-                if (missingMedia.Count > 0)
-                {
-                    ViewModel.MarkMediaPreparationFailed("Download",
-                        $"yt-dlp/ffmpeg unavailable and media missing for: {string.Join(", ", missingMedia)}", null);
-                    return;
-                }
-
-                ViewModel.NoteMediaPreparationSkipped("Using existing media (yt-dlp/ffmpeg unavailable).");
-            }
-
-            // Re-check disc capacity with actual file sizes
-            ViewModel.RefreshEstimatedSizesFromDisk();
-            project = ViewModel.BuildProject();
-            var capacityBytes = project.Settings.MediaKind.CapacityBytes;
-            var discLabel = project.Settings.MediaKind.DisplayName;
-            var actualBytes = project.Channels.SelectMany(ch => ch.Videos).Sum(v => v.EstimatedSizeBytes);
-            if (actualBytes > capacityBytes)
-            {
-                ViewModel.MarkOverCapacityBlocked(actualBytes, capacityBytes, discLabel);
-                return;
-            }
-
-            await _projectFileService.SaveAsync(project, Path.Combine(workingDirectory, "project-state.json"));
-        }
-
-        // Author
-        if (startIndex <= 2)
-        {
-            // If redoing author, use a fresh working directory
-            if (startIndex == 2)
-            {
-                workingDirectory = Path.Combine(
-                    project.Settings.OutputDirectory,
-                    ".tubeburn",
-                    DateTime.Now.ToString("yyyyMMdd-HHmmss"));
-                Directory.CreateDirectory(workingDirectory);
-                await _projectFileService.SaveAsync(project, Path.Combine(workingDirectory, "project-state.json"));
-            }
-
-            // Ensure channel banners/avatars are downloaded before authoring so menus have images.
-            await EnsureThumbnailsDownloadedAsync();
-            project = ViewModel.BuildProject();
-
-            ViewModel.MarkAuthoringStarted();
-            AppLog.Info("Authoring started.");
-
-            var canRunExternal = toolStatuses
-                .Where(tool => tool.ToolName is "dvdauthor")
-                .All(tool => tool.IsAvailable);
-            if (project.Settings.PreferExternalAuthoring && !canRunExternal)
-            {
-                project = project with
-                {
-                    Settings = project.Settings with { PreferExternalAuthoring = false },
-                };
-            }
-
-            var backend = _backendSelector.Select(project.Settings);
-            var result = await backend.AuthorAsync(new DvdBuildRequest(project, workingDirectory), cancellationToken);
-            ViewModel.ApplyBuildResult(result, workingDirectory);
-
-            if (result.Status is AuthoringResultStatus.Failed or AuthoringResultStatus.Planned)
-            {
-                AppLog.Warn($"Authoring incomplete ({result.Backend}, {result.Status}): {result.Summary}");
-                return;
-            }
-
-            AppLog.Info($"Authoring completed ({result.Backend}, {result.Status}): {result.Summary}");
-        }
-
-        // Burn
-        if (startIndex <= 3 && ViewModel.BurnEnabled)
-        {
-            await ExecuteBurnStageAsync(project, workingDirectory, markBurnStageStarted: true);
-        }
-        else if (startIndex <= 3)
-        {
-            ViewModel.EndBusy("Build completed. Burn skipped (toggle is off).");
-        }
+                    video.Url, video.SourcePath, video.TranscodedPath,
+                    File = video.IsLocalFile ? FileVersion(video.SourcePath) : null,
+                    Submenu = withSubmenus ? MainWindowViewModel.MenuKeyOf(channel) : null,
+                }))
+                .OrderBy(static video => video.Url, StringComparer.Ordinal),
+        });
     }
+
+    /// <summary>Everything else that ends up on the disc.</summary>
+    private static string MenuSignature(TubeBurnProject project)
+    {
+        var settings = project.Settings;
+        return JsonSerializer.Serialize(new
+        {
+            project.Name,
+            settings.EndOfVideoAction, settings.NextChapterAction, settings.MenuTitle, settings.FontFamily, settings.FontSize,
+            Channels = project.Channels.Select(static channel => new
+            {
+                channel.DisplayName, channel.AvatarImagePath, channel.BannerImagePath, channel.PictureOverride, Picture = FileVersion(channel.PictureOverride),
+                Videos = channel.Videos.Select(static video => new { video.Url, video.Title, video.ThumbnailPath }),
+            }),
+        });
+    }
+
+    /// <summary>Changes when a file is replaced by another one with the same name.</summary>
+    private static string? FileVersion(string? path) =>
+        File.Exists(path) ? $"{new FileInfo(path).Length}-{File.GetLastWriteTimeUtc(path).Ticks}" : null;
+
+    private sealed record FinishedDisc(string Directory, string Signature, string Version, IReadOnlyDictionary<string, string?> Pictures);
 
     private void OnCleanupStageClick(object? sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: PipelineStageItem stage })
+        if (sender is Button { Tag: PipelineStageItem stage } && !ViewModel.IsBusy)
         {
             ViewModel.CleanupStageOutput(stage);
         }
@@ -900,7 +860,7 @@ public partial class MainWindow : Window
         var workingDir = ViewModel.LastAuthoredWorkingDirectory;
         if (string.IsNullOrEmpty(workingDir))
         {
-            ViewModel.EndBusy("No authored output available. Run a build first.");
+            ViewModel.Notify("No authored output available. Run a build first.");
             return;
         }
 
@@ -909,7 +869,7 @@ public partial class MainWindow : Window
         var vlcTool = toolStatuses.FirstOrDefault(t => t.ToolName == "vlc");
         if (vlcTool is null || !vlcTool.IsAvailable || string.IsNullOrEmpty(vlcTool.ResolvedPath))
         {
-            ViewModel.EndBusy("VLC is not available. Configure its path in Tool Paths or install VLC.");
+            ViewModel.Notify("VLC is not available. Configure its path in Tool Paths or install VLC.");
             return;
         }
 
@@ -925,7 +885,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            ViewModel.EndBusy($"Failed to launch VLC: {ex.Message}");
+            ViewModel.Notify($"Failed to launch VLC: {ex.Message}");
             AppLog.Error("Failed to launch VLC for test output.", ex);
         }
     }
@@ -934,11 +894,12 @@ public partial class MainWindow : Window
     {
         // Render immediately with whatever we have
         ViewModel.GenerateMenuPreview();
+        if (ViewModel.Queue.Count == 0)
+            return;
 
         // Then download missing or stale thumbnails/channel banners and re-render
-        var hadMissingAssets = ViewModel.Queue.Any(item =>
-            string.IsNullOrWhiteSpace(item.ThumbnailPath) || !File.Exists(item.ThumbnailPath) ||
-            string.IsNullOrWhiteSpace(item.ChannelBannerPath) || !File.Exists(item.ChannelBannerPath));
+        var hadMissingAssets = ViewModel.Queue.Any(static item =>
+            !File.Exists(item.ThumbnailPath) || !File.Exists(item.ChannelBannerPath) && IsYouTubeChannel(item.ChannelUrl));
         if (hadMissingAssets)
         {
             ViewModel.IsPreviewBusy = true;
@@ -947,6 +908,11 @@ public partial class MainWindow : Window
                 await EnsureThumbnailsDownloadedAsync();
 
                 ViewModel.GenerateMenuPreview();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn($"Getting pictures for the preview failed: {ex.Message}");
+                ViewModel.Notify("Some pictures for the menus couldn't be fetched.");
             }
             finally
             {
@@ -959,31 +925,7 @@ public partial class MainWindow : Window
 
     private void OnPreviewNextClick(object? sender, RoutedEventArgs e) => ViewModel.PreviewNextPage();
 
-    private void OnRemoveQueueItemClick(object? sender, RoutedEventArgs e)
-    {
-        if (sender is Button { DataContext: QueuedVideoItem item })
-            ViewModel.RemoveFromQueue(item);
-    }
-
-    private void OnMoveQueueItemUpClick(object? sender, RoutedEventArgs e)
-    {
-        if (sender is Button { DataContext: QueuedVideoItem item })
-            ViewModel.MoveQueueItem(item, -1);
-    }
-
-    private void OnMoveQueueItemDownClick(object? sender, RoutedEventArgs e)
-    {
-        if (sender is Button { DataContext: QueuedVideoItem item })
-            ViewModel.MoveQueueItem(item, 1);
-    }
-
     private void OnClearQueueClick(object? sender, RoutedEventArgs e) => ViewModel.ClearQueue();
-
-    private void OnResetChannelOverrideClick(object? sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: ViewModels.ChannelOverrideEntry entry })
-            entry.ResetToResolved();
-    }
 
     private void OnOpenLogsFolderClick(object? sender, RoutedEventArgs e)
     {
@@ -998,7 +940,7 @@ public partial class MainWindow : Window
             }
             else if (OperatingSystem.IsMacOS())
             {
-                Process.Start(new ProcessStartInfo("open", logDirectory) { UseShellExecute = true });
+                Process.Start(new ProcessStartInfo("/usr/bin/open", [logDirectory]));
             }
             else
             {
@@ -1007,95 +949,19 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            ViewModel.EndBusy($"Unable to open logs folder: {ex.Message}");
+            ViewModel.Notify($"Unable to open logs folder: {ex.Message}");
             AppLog.Error("Failed to open logs folder.", ex);
         }
     }
 
-    private async Task EnsureThumbnailsDownloadedAsync()
-    {
-        var ytDlpResolution = ExternalToolPathResolver.Resolve("yt-dlp", ViewModel.YtDlpToolPath);
-        if (ytDlpResolution.ResolvedPath is not { } ytDlp)
-        {
-            ViewModel.AddRecentActivity("Cannot download thumbnails: yt-dlp not found.");
-            return;
-        }
-
-        var toolRunner = new ProcessExternalToolRunner();
-        var workingDir = string.IsNullOrWhiteSpace(ViewModel.OutputFolder)
-            ? Path.GetTempPath()
-            : ViewModel.OutputFolder;
-
-        // Download missing or stale video thumbnails (path empty OR file no longer exists)
-        var itemsMissingThumbs = ViewModel.Queue
-            .Where(item => string.IsNullOrWhiteSpace(item.ThumbnailPath) || !File.Exists(item.ThumbnailPath))
-            .ToList();
-
-        if (itemsMissingThumbs.Count > 0)
-        {
-            ViewModel.BuildStatus = "Downloading thumbnails...";
-
-            foreach (var item in itemsMissingThumbs)
-            {
-                try
-                {
-                    var args = new List<string> { "--no-playlist", "--dump-json", "--no-download", item.Url };
-                    var result = await toolRunner.RunAsync(ytDlp, args, workingDir, CancellationToken.None);
-                    if (result.ExitCode != 0 || string.IsNullOrWhiteSpace(result.StandardOutput))
-                        continue;
-
-                    var meta = MediaPipelineService.ParseYtDlpMetadata(result.StandardOutput);
-
-                    if (item.IsEstimating || string.IsNullOrWhiteSpace(item.Channel))
-                    {
-                        await Dispatcher.UIThread.InvokeAsync(() =>
-                        {
-                            if (!string.IsNullOrWhiteSpace(meta.ChannelUrl))
-                                item.ChannelUrl = meta.ChannelUrl;
-                            ViewModel.ApplyResolvedMetadata(item.Url, meta.Title, meta.Channel, meta.DurationSeconds, meta.AspectRatio);
-                        });
-                    }
-                    else if (!string.IsNullOrWhiteSpace(meta.ChannelUrl))
-                    {
-                        await Dispatcher.UIThread.InvokeAsync(() => item.ChannelUrl = meta.ChannelUrl);
-                    }
-
-                    if (!string.IsNullOrWhiteSpace(meta.ThumbnailUrl))
-                    {
-                        var thumbDir = Path.Combine(workingDir, "thumbnails");
-                        var thumbSlug = Path.GetFileNameWithoutExtension(item.SourcePath);
-                        var thumbPath = await ThumbnailDownloader.DownloadAsync(
-                            meta.ThumbnailUrl,
-                            Path.Combine(thumbDir, $"{thumbSlug}.jpg"));
-
-                        if (thumbPath is not null)
-                        {
-                            await Dispatcher.UIThread.InvokeAsync(() => item.ThumbnailPath = thumbPath);
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    AppLog.Warn($"Thumbnail download failed for {item.Url}: {ex.Message}");
-                }
-            }
-        }
-
-        // Always attempt channel banners (may have thumbnails but missing banners)
-        ViewModel.BuildStatus = "Downloading channel banners...";
-        await DownloadChannelBannersAsync(workingDir);
-
-        ViewModel.BuildStatus = "Thumbnails ready.";
-    }
-
-    private async Task DownloadChannelBannersAsync(string workingDir)
+    private async Task DownloadChannelBannersAsync(string workingDir, CancellationToken cancellationToken = default)
     {
         var ytDlpResolution = ExternalToolPathResolver.Resolve("yt-dlp", ViewModel.YtDlpToolPath);
         if (ytDlpResolution.ResolvedPath is not { } ytDlp)
             return;
 
         var channelGroups = ViewModel.Queue
-            .Where(item => !string.IsNullOrWhiteSpace(item.ChannelUrl) &&
+            .Where(item => IsYouTubeChannel(item.ChannelUrl) &&
                 (string.IsNullOrWhiteSpace(item.ChannelBannerPath) || !File.Exists(item.ChannelBannerPath)))
             .GroupBy(item => item.ChannelUrl, StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -1104,18 +970,22 @@ public partial class MainWindow : Window
             return;
 
         var channelDir = Path.Combine(workingDir, "channels");
-        Directory.CreateDirectory(channelDir);
 
         foreach (var group in channelGroups)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!group.Any(ViewModel.Queue.Contains))
+                continue; // removed meanwhile
             try
             {
                 var channelUrl = group.Key;
                 var channelSlug = MainWindowViewModel.Slugify(group.First().Channel ?? "channel");
-                var bannerDir = Path.Combine(channelDir, channelSlug);
+                // Different channels can have the same name, or one without any letters that fit a file name.
+                var id = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(channelUrl.ToLowerInvariant())))[..8];
+                var bannerDir = Path.Combine(channelDir, $"{channelSlug}-{id}");
                 Directory.CreateDirectory(bannerDir);
 
-                var (bannerPath, avatarPath) = await DownloadChannelImagesViaYtDlpAsync(ytDlp, channelUrl, bannerDir);
+                var (bannerPath, avatarPath) = await DownloadChannelImagesViaYtDlpAsync(ytDlp, channelUrl, bannerDir, workingDir, cancellationToken);
 
                 if (bannerPath is not null || avatarPath is not null)
                 {
@@ -1144,26 +1014,19 @@ public partial class MainWindow : Window
     /// channel banner and avatar images directly.
     /// </summary>
     private static async Task<(string? BannerPath, string? AvatarPath)> DownloadChannelImagesViaYtDlpAsync(
-        string ytDlpPath, string channelUrl, string outputDir)
+        string ytDlpPath, string channelUrl, string outputDir, string outputFolder, CancellationToken cancellationToken)
     {
         try
         {
-            var outputTemplate = Path.Combine(outputDir, "channel");
-            var psi = new ProcessStartInfo
-            {
-                FileName = ytDlpPath,
-                Arguments = $"--write-all-thumbnails --skip-download --playlist-items 0 \"{channelUrl}\" -o \"{outputTemplate}\"",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-
-            using var process = Process.Start(psi);
-            if (process is null)
-                return (null, null);
-
-            await process.WaitForExitAsync();
+            using var partial = new PartialFolder(outputDir);
+            var outputTemplate = Path.Combine(partial.FullName, "channel").Replace("%", "%%");
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(60));
+            await new ProcessExternalToolRunner(killOnCancel: true).RunAsync(
+                ytDlpPath,
+                ["--write-all-thumbnails", "--skip-download", "--playlist-items", "0", "-o", outputTemplate, "--", channelUrl],
+                outputDir, timeout.Token);
+            new MadeFiles(outputFolder).MoveIn(Directory.EnumerateFiles(partial.FullName), outputDir);
 
             // yt-dlp thumbnail naming varies by extractor/version. Prefer explicit names first,
             // then broader banner/avatar matches in the same output directory.
@@ -1200,98 +1063,6 @@ public partial class MainWindow : Window
         }
 
         return null;
-    }
-
-    private async Task FetchMetadataForEstimatingItemsAsync()
-    {
-        // Fetch metadata for items that need size estimates OR have unresolved channels.
-        // Channel is empty when newly added or loaded from a stale project with hostname channels.
-        var estimatingItems = ViewModel.Queue.Where(item => item.IsEstimating || string.IsNullOrWhiteSpace(item.Channel)).ToList();
-        if (estimatingItems.Count == 0)
-            return;
-
-        var ytDlpResolution = ExternalToolPathResolver.Resolve("yt-dlp", ViewModel.YtDlpToolPath);
-        if (ytDlpResolution.ResolvedPath is not { } ytDlp)
-        {
-            AppLog.Warn("Cannot fetch metadata: yt-dlp not found. Size estimates will use defaults.");
-            // Fall back to formula estimates so the UI isn't stuck on "Estimating..."
-            foreach (var item in estimatingItems)
-            {
-                item.EstimatedSizeBytes = MainWindowViewModel.EstimateSizeFromBitrate(
-                    MainWindowViewModel.ParseVideoBitrate(ViewModel.SelectedVideoBitrate));
-                item.IsEstimating = false;
-                item.Detail = "Estimated (yt-dlp unavailable).";
-            }
-            ViewModel.RefreshMetricsPublic();
-            return;
-        }
-
-        var toolRunner = new ProcessExternalToolRunner();
-        var workingDir = string.IsNullOrWhiteSpace(ViewModel.OutputFolder)
-            ? Path.GetTempPath()
-            : ViewModel.OutputFolder;
-
-        foreach (var item in estimatingItems)
-        {
-            try
-            {
-                var args = new List<string> { "--no-playlist", "--dump-json", "--no-download", item.Url };
-                var result = await toolRunner.RunAsync(ytDlp, args, workingDir, CancellationToken.None);
-                if (result.ExitCode == 0 && !string.IsNullOrWhiteSpace(result.StandardOutput))
-                {
-                    var meta = MediaPipelineService.ParseYtDlpMetadata(result.StandardOutput);
-
-                    // Download thumbnail
-                    string? thumbPath = null;
-                    if (!string.IsNullOrWhiteSpace(meta.ThumbnailUrl))
-                    {
-                        var thumbDir = Path.Combine(workingDir, "thumbnails");
-                        var thumbSlug = Path.GetFileNameWithoutExtension(item.SourcePath);
-                        thumbPath = await ThumbnailDownloader.DownloadAsync(
-                            meta.ThumbnailUrl,
-                            Path.Combine(thumbDir, $"{thumbSlug}.jpg"));
-                    }
-
-                    await Dispatcher.UIThread.InvokeAsync(() =>
-                    {
-                        if (!string.IsNullOrWhiteSpace(meta.ChannelUrl))
-                            item.ChannelUrl = meta.ChannelUrl;
-                        ViewModel.ApplyResolvedMetadata(item.Url, meta.Title, meta.Channel, meta.DurationSeconds, meta.AspectRatio);
-                        if (thumbPath is not null)
-                            item.ThumbnailPath = thumbPath;
-                    });
-                }
-                else
-                {
-                    await Dispatcher.UIThread.InvokeAsync(() =>
-                    {
-                        // Couldn't fetch metadata — use formula estimate so we're not stuck.
-                        item.EstimatedSizeBytes = MainWindowViewModel.EstimateSizeFromBitrate(
-                            MainWindowViewModel.ParseVideoBitrate(ViewModel.SelectedVideoBitrate));
-                        item.IsEstimating = false;
-                        item.Detail = "Estimated (metadata unavailable).";
-                        ViewModel.RefreshMetricsPublic();
-                    });
-                }
-            }
-            catch (Exception ex)
-            {
-                AppLog.Warn($"Metadata fetch failed for {item.Url}: {ex.Message}");
-                await Dispatcher.UIThread.InvokeAsync(() =>
-                {
-                    item.EstimatedSizeBytes = MainWindowViewModel.EstimateSizeFromBitrate(
-                        MainWindowViewModel.ParseVideoBitrate(ViewModel.SelectedVideoBitrate));
-                    item.IsEstimating = false;
-                    item.Detail = "Estimated (metadata fetch failed).";
-                    ViewModel.RefreshMetricsPublic();
-                });
-            }
-        }
-
-        // Also download channel banners
-        await DownloadChannelBannersAsync(workingDir);
-
-        AppLog.Info($"Metadata fetch complete for {estimatingItems.Count} item(s).");
     }
 
     private void ApplyMediaProgress(MediaPipelineProgress progress)
@@ -1336,9 +1107,23 @@ public partial class MainWindow : Window
             ViewModel.RefreshItemSizeFromDisk(progress.Url);
         }
 
-        ViewModel.UpdateQueueItemProgress(progress.Url, progress.Status, progress.Detail, progress.ItemProgress);
+        ViewModel.UpdateQueueItemProgress(progress.Url, DescribeStatus(progress), progress.Detail, progress.ItemProgress);
         ViewModel.UpdateBuildStatus(progress.Stage, progress.Detail, progress.OverallProgress);
+
+        // Downloading fills the first 35% of the whole, converting the rest.
+        var stagePercent = progress.Stage is "Download" ? progress.OverallProgress / 35 * 100 : (progress.OverallProgress - 35) / 65 * 100;
+        if (ViewModel.PipelineStages.FirstOrDefault(stage => stage.Name == progress.Stage && stage.State == "Active") is { } active)
+            active.Progress = Math.Clamp(stagePercent, 0, 100);
     }
+
+    private static string DescribeStatus(MediaPipelineProgress progress) => (progress.Stage, progress.Status) switch
+    {
+        ("Download", "Active") => "Downloading",
+        ("Download", "Done") => "Downloaded",
+        ("Transcode", "Active") => "Converting",
+        ("Transcode", "Done") => "Converted",
+        _ => progress.Status,
+    };
 
     private static IReadOnlyList<string> DiscoverBurnDriveOptions()
     {

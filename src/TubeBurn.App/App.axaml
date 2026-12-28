@@ -11,6 +11,16 @@
         </NativeMenu>
     </NativeMenu.Menu>
 
+    <Application.Resources>
+        <Color x:Key="SystemAccentColor">#FF6A3D</Color>
+        <Color x:Key="SystemAccentColorDark1">#F05A2D</Color>
+        <Color x:Key="SystemAccentColorDark2">#D94D22</Color>
+        <Color x:Key="SystemAccentColorDark3">#B83F1A</Color>
+        <Color x:Key="SystemAccentColorLight1">#FF8059</Color>
+        <Color x:Key="SystemAccentColorLight2">#FF9676</Color>
+        <Color x:Key="SystemAccentColorLight3">#FFAE95</Color>
+    </Application.Resources>
+
     <Application.Styles>
         <FluentTheme />
     </Application.Styles>

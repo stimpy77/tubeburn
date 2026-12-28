@@ -63,16 +63,24 @@ public static class ThumbnailDownloader
             if (!response.IsSuccessStatusCode)
                 return null;
 
-            await using var fileStream = File.Create(outputPath);
-            await response.Content.CopyToAsync(fileStream, ct);
+            var picture = await response.Content.ReadAsByteArrayAsync(ct);
+            ct.ThrowIfCancellationRequested();
+            using var partial = new PartialFolder(string.IsNullOrWhiteSpace(dir) ? "." : dir);
+            var finished = Path.Combine(partial.FullName, Path.GetFileName(outputPath));
+            await File.WriteAllBytesAsync(finished, picture, ct);
+            File.Move(finished, outputPath);
             return outputPath;
         }
         catch
         {
-            return null;
+            return File.Exists(outputPath) ? outputPath : null; // another lookup may have been faster
         }
     }
 }
+
+/// <summary>What a link leads to: one video's details, a list of videos, or the reason yt-dlp could not say.</summary>
+/// <param name="VideosOnPage">More than one when a page holds several videos without a link of their own; only the first is used.</param>
+public sealed record LinkResolution(YtDlpMetadata? Video, PlaylistResolution? Playlist, string? Error, int VideosOnPage = 1);
 
 public sealed class MediaPipelineService
 {
@@ -80,7 +88,7 @@ public sealed class MediaPipelineService
 
     public MediaPipelineService(IExternalToolRunner? toolRunner = null)
     {
-        _toolRunner = toolRunner ?? new ProcessExternalToolRunner();
+        _toolRunner = toolRunner ?? new ProcessExternalToolRunner(killOnCancel: true);
     }
 
     public async Task<MediaPipelineResult> ExecuteAsync(
@@ -98,9 +106,10 @@ public sealed class MediaPipelineService
         var ytDlp = ytDlpResolution.ResolvedPath;
         var ffmpeg = ffmpegResolution.ResolvedPath;
 
-        if (ytDlp is null || ffmpeg is null)
+        var needsYtDlp = !skipDownload && project.Videos.Any(static video => !video.IsLocalFile);
+        if ((ytDlp is null && needsYtDlp) || ffmpeg is null)
         {
-            var missing = string.Join(", ", new[] { ytDlp is null ? "yt-dlp" : null, ffmpeg is null ? "ffmpeg" : null }.Where(static item => item is not null));
+            var missing = string.Join(", ", new[] { ytDlp is null && needsYtDlp ? "yt-dlp" : null, ffmpeg is null ? "ffmpeg" : null }.Where(static item => item is not null));
             return new MediaPipelineResult(false, $"Media preparation requires missing tool(s): {missing}.", "Download");
         }
 
@@ -120,17 +129,44 @@ public sealed class MediaPipelineService
             return duplicatePathFailure;
         }
 
+        if (FindOriginalInTheWay(allVideos) is { } inTheWay)
+            return inTheWay;
+        var madeFiles = new MadeFiles(project.Settings.OutputDirectory);
+
         var totalCount = Math.Max(1, allVideos.Count);
         var downloadedCount = 0;
         var transcodedCount = 0;
         var resolvedSourcePaths = new Dictionary<VideoSource, string>();
-        var detectedAspectRatios = new Dictionary<string, DvdAspectRatio>(StringComparer.OrdinalIgnoreCase);
+        var detectedAspectRatios = new Dictionary<string, DvdAspectRatio>(StringComparer.Ordinal);
 
         foreach (var video in allVideos)
         {
             var sourcePath = video.SourcePath;
             var downloadDirectory = Path.GetDirectoryName(sourcePath);
             var videoTranscodeDir = Path.GetDirectoryName(video.TranscodedPath);
+
+            if (video.IsLocalFile)
+            {
+                // The viewer's own file: use it where it is.
+                if (!File.Exists(sourcePath))
+                {
+                    return new MediaPipelineResult(
+                        false,
+                        $"'{video.Title}' is no longer at {sourcePath}. Move it back, or remove it and choose it again.",
+                        "Download",
+                        video.Url);
+                }
+
+                if (!string.IsNullOrWhiteSpace(videoTranscodeDir))
+                    Directory.CreateDirectory(videoTranscodeDir);
+                resolvedSourcePaths[video] = sourcePath;
+                downloadedCount++;
+                onProgress?.Invoke(
+                    new MediaPipelineProgress(
+                        video.Url, "Download", "Done", "Using the file on this computer.", 35,
+                        PhasePercentage(downloadedCount, totalCount, 0, phaseStart: 0, phaseSpan: 35)));
+                continue;
+            }
 
             if (!string.IsNullOrWhiteSpace(downloadDirectory))
             {
@@ -154,8 +190,8 @@ public sealed class MediaPipelineService
                         5,
                         PhasePercentage(downloadedCount, totalCount, 0.05, phaseStart: 0, phaseSpan: 35)));
 
-                var metadataArgs = new List<string> { "--no-playlist", "--dump-json", "--no-download", video.Url };
-                var metadataResult = await _toolRunner.RunAsync(ytDlp, metadataArgs, workingDirectory, cancellationToken);
+                var metadataArgs = new List<string> { "--no-playlist", "--dump-json", "--no-download", "--playlist-items", "1", "--", video.Url };
+                var metadataResult = await _toolRunner.RunAsync(ytDlp!, metadataArgs, workingDirectory, cancellationToken);
                 if (metadataResult.ExitCode == 0 && !string.IsNullOrWhiteSpace(metadataResult.StandardOutput))
                 {
                     var meta = ParseYtDlpMetadata(metadataResult.StandardOutput);
@@ -190,7 +226,7 @@ public sealed class MediaPipelineService
                     }
                 }
 
-                if (!File.Exists(sourcePath))
+                if (FindDownload(sourcePath, madeFiles) is null)
                 {
                     onProgress?.Invoke(
                         new MediaPipelineProgress(
@@ -208,13 +244,17 @@ public sealed class MediaPipelineService
                         sourceStem = "video";
                     }
 
-                    var ytdlpOutputTemplate = Path.Combine(sourceDirectory, $"{sourceStem}.%(ext)s");
+                    using var partial = new PartialFolder(sourceDirectory);
+                    var ytdlpOutputTemplate = Path.Combine(partial.FullName, sourceStem).Replace("%", "%%") + ".%(ext)s";
                     var downloadArgs = new List<string>
                     {
                         "--no-playlist",
-                        "--no-part",
                         "--output",
                         ytdlpOutputTemplate,
+                        // A page can hold several videos; they would all be saved under this one name.
+                        "--playlist-items",
+                        "1",
+                        "--",
                         video.Url,
                     };
                     if (isBluray)
@@ -223,15 +263,25 @@ public sealed class MediaPipelineService
                         downloadArgs.InsertRange(0, ["-S", "res:1080,hdr:sdr"]);
                     }
 
-                    var downloadResult = await _toolRunner.RunAsync(ytDlp, downloadArgs, workingDirectory, cancellationToken);
+                    var downloadResult = await _toolRunner.RunAsync(ytDlp!, downloadArgs, workingDirectory, cancellationToken);
                     if (downloadResult.ExitCode != 0)
                     {
                         return new MediaPipelineResult(
                             false,
-                            $"yt-dlp failed for '{video.Title}' (exit {downloadResult.ExitCode}). {ExtractFailureReason(downloadResult)}",
+                            $"yt-dlp failed for '{video.Title}' (exit {downloadResult.ExitCode}). {ExtractFailureReason(downloadResult)}{OldDownloadHint(sourcePath)}",
                             "Download",
                             video.Url);
                     }
+
+                    if (ResolveSourcePath(Path.Combine(partial.FullName, $"{sourceStem}.mp4")) is not { } downloaded)
+                    {
+                        return new MediaPipelineResult(
+                            false, $"yt-dlp reported success for '{video.Title}', but saved no video.", "Download", video.Url);
+                    }
+                    var finished = Path.Combine(sourceDirectory, Path.GetFileName(downloaded));
+                    SetAside(finished);
+                    File.Move(downloaded, finished);
+                    madeFiles.Record(finished);
                 }
 
                 downloadedCount++;
@@ -245,13 +295,13 @@ public sealed class MediaPipelineService
                         PhasePercentage(downloadedCount, totalCount, 0, phaseStart: 0, phaseSpan: 35)));
             }
 
-            sourcePath = ResolveSourcePath(sourcePath);
+            sourcePath = FindDownload(sourcePath, madeFiles);
             if (sourcePath is null)
             {
                 return new MediaPipelineResult(
                     false,
                     skipDownload
-                        ? $"Source file not found for '{video.Title}' at or near '{video.SourcePath}'. Download may be needed."
+                        ? $"Source file not found for '{video.Title}' at or near '{video.SourcePath}'. Download may be needed.{OldDownloadHint(video.SourcePath)}"
                         : $"yt-dlp reported success for '{video.Title}', but no source file was found at or near '{video.SourcePath}'.",
                     "Download",
                     video.Url);
@@ -277,7 +327,7 @@ public sealed class MediaPipelineService
         // Must happen before the transcode loop because blur-fill must use the
         // original source file — the transcoded DVD file is always 720×480 regardless
         // of aspect ratio, so post-transcode blur-fill has no visible effect.
-        var videosNeedingBlurFill = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var videosNeedingBlurFill = new HashSet<string>(StringComparer.Ordinal);
 
         DvdAspectRatio EffectiveAspect(VideoSource v) =>
             detectedAspectRatios.GetValueOrDefault(v.Url, v.AspectRatio);
@@ -306,27 +356,34 @@ public sealed class MediaPipelineService
         if (isBluray)
         {
             return await PrepareBlurayClipsAsync(
-                project, new BlurayClipEncoder(ffmpeg, tsMuxer!), ffmpeg, resolvedSourcePaths, videosNeedingBlurFill,
+                madeFiles, project, new BlurayClipEncoder(ffmpeg, tsMuxer!), ffmpeg, resolvedSourcePaths, videosNeedingBlurFill,
                 manifest, transcodeDirectory, onProgress, cancellationToken);
         }
+
+        // A DVD states one picture shape for all the videos in a submenu, so one wide video makes them all wide.
+        // dvdauthor puts the whole disc in one such group.
+        var shapes = project.Channels
+            .SelectMany(channel => channel.Videos.Select(video => (video.Url, IsWide: (project.Settings.PreferExternalAuthoring ? allVideos : channel.Videos).Any(other => EffectiveAspect(other) == DvdAspectRatio.Wide16x9))))
+            .ToDictionary(static pair => pair.Url, static pair => pair.IsWide ? DvdAspectRatio.Wide16x9 : DvdAspectRatio.Standard4x3, StringComparer.Ordinal);
 
         foreach (var video in allVideos)
         {
             var sourcePath = resolvedSourcePaths[video];
             var needsBlurFill = videosNeedingBlurFill.Contains(video.Url);
+            var format = DvdFormat(project.Settings, shapes[video.Url], needsBlurFill);
 
-            // Cache doesn't track normalize state, so always re-transcode blur-fill videos.
-            if (manifest.IsCacheValid(video.TranscodedPath, video.Url, bitrateKbps) && !needsBlurFill)
+            if (!manifest.IsCacheValid(video.TranscodedPath, SourceKey(video, sourcePath), bitrateKbps, format))
             {
-                // Cached transcode matches current settings — skip.
-            }
-            else
-            {
-                // Delete stale cached file.
-                if (File.Exists(video.TranscodedPath))
-                    File.Delete(video.TranscodedPath);
+                var sourceKey = SourceKey(video, sourcePath);
+                using var partial = new PartialFolder(Path.GetDirectoryName(video.TranscodedPath)!);
+                var outputPath = Path.Combine(partial.FullName, Path.GetFileName(video.TranscodedPath));
 
                 var targetPreset = project.Settings.Standard == VideoStandard.Ntsc ? "ntsc-dvd" : "pal-dvd";
+                var probe = await _toolRunner.RunAsync(ffmpeg, ["-hide_banner", "-i", sourcePath], workingDirectory, cancellationToken);
+                var isHdr = BlurayClipEncoder.IsHdr(probe.StandardError);
+                var hasAudio = probe.StandardError.Contains(" Audio: ") || !probe.StandardError.Contains(" Video: ");
+                if (isHdr && await HdrProblemAsync(ffmpeg, workingDirectory, cancellationToken) is { } hdrProblem)
+                    return new MediaPipelineResult(false, $"'{video.Title}' {hdrProblem}", "Transcode", video.Url);
 
                 if (needsBlurFill)
                 {
@@ -340,8 +397,8 @@ public sealed class MediaPipelineService
                             PhasePercentage(transcodedCount, totalCount, 0.1, phaseStart: 35, phaseSpan: 65)));
 
                     var blurFillArgs = BuildBlurFillArguments(
-                        sourcePath, video.TranscodedPath, targetPreset, bitrateKbps,
-                        project.Settings.NormalizeVignette, project.Settings.Standard);
+                        sourcePath, outputPath, targetPreset, bitrateKbps,
+                        project.Settings.NormalizeVignette, project.Settings.Standard, isHdr, hasAudio);
 
                     var blurResult = await _toolRunner.RunAsync(ffmpeg, blurFillArgs, workingDirectory, cancellationToken);
                     if (blurResult.ExitCode != 0)
@@ -364,8 +421,8 @@ public sealed class MediaPipelineService
                             55,
                             PhasePercentage(transcodedCount, totalCount, 0.1, phaseStart: 35, phaseSpan: 65)));
 
-                    var effectiveAspect = detectedAspectRatios.GetValueOrDefault(video.Url, video.AspectRatio);
-                    var transcodeArgs = BuildTranscodeArguments(sourcePath, targetPreset, video.TranscodedPath, bitrateKbps, useHardwareAcceleration: true, effectiveAspect);
+                    var effectiveAspect = shapes[video.Url];
+                    var transcodeArgs = BuildTranscodeArguments(sourcePath, targetPreset, outputPath, bitrateKbps, useHardwareAcceleration: true, effectiveAspect, isHdr, hasAudio);
 
                     var transcodeResult = await RunFfmpegWithProgressAsync(
                         ffmpeg,
@@ -379,7 +436,7 @@ public sealed class MediaPipelineService
 
                     if (transcodeResult.ExitCode != 0)
                     {
-                        var softwareArgs = BuildTranscodeArguments(sourcePath, targetPreset, video.TranscodedPath, bitrateKbps, useHardwareAcceleration: false, effectiveAspect);
+                        var softwareArgs = BuildTranscodeArguments(sourcePath, targetPreset, outputPath, bitrateKbps, useHardwareAcceleration: false, effectiveAspect, isHdr, hasAudio);
 
                         transcodeResult = await RunFfmpegWithProgressAsync(
                             ffmpeg,
@@ -402,8 +459,13 @@ public sealed class MediaPipelineService
                     }
                 }
 
-                manifest.RecordEntry(video.TranscodedPath, video.Url, bitrateKbps);
+                MakeRoom(manifest, video.TranscodedPath);
+                File.Move(outputPath, video.TranscodedPath);
+                // Saved after each video, so that stopping a long build keeps the finished ones.
+                manifest.RecordEntry(video.TranscodedPath, sourceKey, bitrateKbps, format);
+                SaveManifest(manifest, transcodeDirectory, madeFiles);
             }
+            madeFiles.Record(video.TranscodedPath);
 
             transcodedCount++;
             onProgress?.Invoke(
@@ -416,13 +478,11 @@ public sealed class MediaPipelineService
                     PhasePercentage(transcodedCount, totalCount, 0, phaseStart: 35, phaseSpan: 65)));
         }
 
-        manifest.Save(transcodeDirectory);
-
         return new MediaPipelineResult(true, "Download and transcode preparation completed.");
     }
 
-    private static async Task<MediaPipelineResult> PrepareBlurayClipsAsync(
-        TubeBurnProject project, BlurayClipEncoder encoder, string ffmpeg, Dictionary<VideoSource, string> sourcePaths,
+    private async Task<MediaPipelineResult> PrepareBlurayClipsAsync(
+        MadeFiles madeFiles, TubeBurnProject project, BlurayClipEncoder encoder, string ffmpeg, Dictionary<VideoSource, string> sourcePaths,
         HashSet<string> videosNeedingBlurFill, TranscodeManifest manifest, string transcodeDirectory,
         Action<MediaPipelineProgress>? onProgress, CancellationToken cancellationToken)
     {
@@ -437,6 +497,11 @@ public sealed class MediaPipelineService
                 current = video;
                 sources[video] = await encoder.ProbeAsync(sourcePaths[video], transcodeDirectory, cancellationToken);
             }
+            if (sources.FirstOrDefault(static pair => pair.Value.IsHdr) is { Key: { } hdrVideo } &&
+                await HdrProblemAsync(ffmpeg, transcodeDirectory, cancellationToken) is { } hdrProblem)
+            {
+                return new MediaPipelineResult(false, $"'{hdrVideo.Title}' {hdrProblem}", "Transcode", hdrVideo.Url);
+            }
             var format = BlurayClipEncoder.ChooseFormat(sources.Values, settings.Standard);
 
             for (var i = 0; i < videos.Count; i++)
@@ -445,37 +510,38 @@ public sealed class MediaPipelineService
                 var blurFill = videosNeedingBlurFill.Contains(video.Url);
                 var cacheKey = $"{format}{(blurFill ? settings.NormalizeVignette ? "+blur+vignette" : "+blur" : "")}";
                 var clip = BlurayClipEncoder.ClipAt(video.TranscodedPath);
-                if (!File.Exists(clip.InfoPath) || !manifest.IsCacheValid(clip.StreamPath, video.Url, settings.VideoBitrateKbps, cacheKey))
+                if (!manifest.IsOwn(clip.InfoPath) || !manifest.IsCacheValid(clip.StreamPath, SourceKey(video, sourcePaths[video]), settings.VideoBitrateKbps, cacheKey))
                 {
-                    File.Delete(clip.StreamPath);
-                    var videoPath = Path.ChangeExtension(clip.StreamPath, ".264");
-                    var audioPath = Path.ChangeExtension(clip.StreamPath, ".ac3");
-                    try
+                    var sourceKey = SourceKey(video, sourcePaths[video]);
+                    using var partial = new PartialFolder(transcodeDirectory);
+                    var unfinished = BlurayClipEncoder.ClipAt(Path.Combine(partial.FullName, Path.GetFileName(clip.StreamPath)));
+                    var videoPath = Path.ChangeExtension(unfinished.StreamPath, ".264");
+                    var audioPath = Path.ChangeExtension(unfinished.StreamPath, ".ac3");
+                    Report("Active", "Encoding for Blu-ray.", 1, i);
+                    var result = await RunFfmpegWithProgressAsync(
+                        ffmpeg,
+                        BlurayClipEncoder.BuildVideoArguments(
+                            sourcePaths[video], sources[video], format, settings.VideoBitrateKbps,
+                            blurFill, settings.NormalizeVignette, videoPath, audioPath),
+                        transcodeDirectory, video with { Duration = sources[video].Duration }, i, videos.Count, onProgress, cancellationToken);
+                    if (result.ExitCode != 0)
                     {
-                        Report("Active", "Encoding for Blu-ray.", 1, i);
-                        var result = await RunFfmpegWithProgressAsync(
-                            ffmpeg,
-                            BlurayClipEncoder.BuildVideoArguments(
-                                sourcePaths[video], sources[video], format, settings.VideoBitrateKbps,
-                                blurFill, settings.NormalizeVignette, videoPath, audioPath),
-                            transcodeDirectory, video with { Duration = sources[video].Duration }, i, videos.Count, onProgress, cancellationToken);
-                        if (result.ExitCode != 0)
-                        {
-                            return new MediaPipelineResult(
-                                false, $"ffmpeg failed for '{video.Title}' (exit {result.ExitCode}). {ExtractFailureReason(result)}", "Transcode", video.Url);
-                        }
-                        await encoder.MuxAsync(videoPath, audioPath, format, clip.StreamPath, cancellationToken);
+                        return new MediaPipelineResult(
+                            false, $"ffmpeg failed for '{video.Title}' (exit {result.ExitCode}). {ExtractFailureReason(result)}", "Transcode", video.Url);
                     }
-                    finally
-                    {
-                        File.Delete(videoPath);
-                        File.Delete(audioPath);
-                    }
+                    await encoder.MuxAsync(videoPath, audioPath, format, unfinished.StreamPath, cancellationToken);
+
+                    MakeRoom(manifest, clip.StreamPath);
+                    MakeRoom(manifest, clip.InfoPath);
+                    File.Move(unfinished.InfoPath, clip.InfoPath);
+                    File.Move(unfinished.StreamPath, clip.StreamPath);
 
                     // Saved after each video, so that stopping a long build keeps the finished ones.
-                    manifest.RecordEntry(clip.StreamPath, video.Url, settings.VideoBitrateKbps, cacheKey);
-                    manifest.Save(transcodeDirectory);
+                    manifest.RecordEntry(clip.StreamPath, sourceKey, settings.VideoBitrateKbps, cacheKey);
+                    manifest.RecordEntry(clip.InfoPath, sourceKey, settings.VideoBitrateKbps, cacheKey);
+                    SaveManifest(manifest, transcodeDirectory, madeFiles);
                 }
+                madeFiles.Record(clip.StreamPath, clip.InfoPath);
                 Report("Done", "Blu-ray clip prepared.", 100, i + 1);
             }
         }
@@ -503,7 +569,7 @@ public sealed class MediaPipelineService
     /// </summary>
     internal static List<string> BuildBlurFillArguments(
         string inputPath, string outputPath, string targetPreset,
-        int videoBitrateKbps, bool applyVignette, VideoStandard standard)
+        int videoBitrateKbps, bool applyVignette, VideoStandard standard, bool isHdr = false, bool hasAudio = true)
     {
         // Square-pixel display dimensions for 16:9 DVD frame:
         //   NTSC 720×480 at SAR 32:27 → 854×480 display
@@ -513,7 +579,7 @@ public sealed class MediaPipelineService
 
         var filterComplex =
             // Normalize source to square pixels so pixel dimensions = display dimensions
-            $"[0:v]setsar=1,scale=trunc(iw*sar/2)*2:ih,split[bg][fg];" +
+            $"[0:v]{(isHdr ? BlurayClipEncoder.HdrToSdr + "," : "")}scale=trunc(iw*sar/2)*2:ih,setsar=1,split[bg][fg];" +
             // Background: scale to fill, crop, blur
             $"[bg]scale={displayWidth}:{frameHeight}:force_original_aspect_ratio=increase," +
             $"crop={displayWidth}:{frameHeight},gblur=sigma=20{vignetteFilter}[blurred];" +
@@ -527,9 +593,11 @@ public sealed class MediaPipelineService
         [
             "-y",
             "-i", inputPath,
+            .. hasAudio ? [] : SilentSound,
             "-filter_complex", filterComplex,
             "-map", "[out]",
-            "-map", "0:a?",
+            "-map", hasAudio ? "0:a?" : "1:a",
+            .. hasAudio ? Array.Empty<string>() : ["-shortest"],
             "-target", targetPreset,
             "-aspect", "16:9",
             "-b:v", $"{videoBitrateKbps}k",
@@ -537,6 +605,55 @@ public sealed class MediaPipelineService
             "-bufsize", $"{videoBitrateKbps * 2}k",
             outputPath,
         ];
+    }
+
+    /// <summary>A silent second input. Every video on a disc needs a sound track.</summary>
+    private static readonly string[] SilentSound = ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"];
+
+    /// <summary>Everything besides the source and bitrate that decides what a DVD file looks like.</summary>
+    internal static string DvdFormat(ProjectSettings settings, DvdAspectRatio shape, bool blurFill) =>
+        $"{settings.Standard} {(blurFill ? DvdAspectRatio.Wide16x9 : shape)}{(blurFill ? settings.NormalizeVignette ? "+blur+vignette" : "+blur" : "")}";
+
+    private static void SaveManifest(TranscodeManifest manifest, string directory, MadeFiles madeFiles)
+    {
+        manifest.Save(directory);
+        madeFiles.Record(Path.Combine(directory, TranscodeManifest.FileName));
+    }
+
+    /// <summary>Clears the place for a finished file. A file there that TubeBurn doesn't know is renamed, not deleted.</summary>
+    private static void MakeRoom(TranscodeManifest manifest, string path)
+    {
+        if (manifest.IsOwn(path))
+            File.Delete(path);
+        else
+            SetAside(path);
+    }
+
+    private static void SetAside(string path)
+    {
+        if (!File.Exists(path))
+            return;
+        var stem = Path.Combine(Path.GetDirectoryName(path)!, Path.GetFileNameWithoutExtension(path));
+        var number = 1;
+        while (File.Exists($"{stem} (kept {number}){Path.GetExtension(path)}"))
+            number++;
+        File.Move(path, $"{stem} (kept {number}){Path.GetExtension(path)}");
+    }
+
+    /// <summary>Null when this ffmpeg can turn HDR into normal color.</summary>
+    private async Task<string?> HdrProblemAsync(string ffmpeg, string workingDirectory, CancellationToken cancellationToken)
+    {
+        var help = await _toolRunner.RunAsync(ffmpeg, ["-hide_banner", "-h", "filter=scale"], workingDirectory, cancellationToken);
+        return help.StandardOutput.Contains("out_transfer")
+            ? null
+            : "is an HDR video, which needs ffmpeg 8 or newer. Update ffmpeg, or remove this video.";
+    }
+
+    /// <summary>Changes when the file does: a local one may be edited, and a site may put another video at the same link.</summary>
+    internal static string SourceKey(VideoSource video, string sourcePath)
+    {
+        var file = new FileInfo(sourcePath);
+        return $"{video.Url}?{file.Length}-{file.LastWriteTimeUtc.Ticks}";
     }
 
     private static double PhasePercentage(int complete, int total, double offsetWithinItem, double phaseStart, double phaseSpan)
@@ -589,8 +706,20 @@ public sealed class MediaPipelineService
     {
         if (!IsPureYouTubePlaylistUrl(url))
             return null;
+        return (await ResolveLinkAsync(url, ytDlpPath, workingDirectory, cancellationToken)).Playlist;
+    }
+
+    /// <summary>
+    /// Asks yt-dlp what a link leads to: one video, or a playlist, album or page with several.
+    /// </summary>
+    public async Task<LinkResolution> ResolveLinkAsync(
+        string url,
+        string ytDlpPath,
+        string workingDirectory,
+        CancellationToken cancellationToken = default)
+    {
         if (string.IsNullOrWhiteSpace(ytDlpPath) || string.IsNullOrWhiteSpace(workingDirectory))
-            return null;
+            return new LinkResolution(null, null, "yt-dlp is not available.");
 
         // A newly created project commonly points at an output folder that does
         // not exist yet. ProcessStartInfo requires its working directory to
@@ -599,9 +728,12 @@ public sealed class MediaPipelineService
 
         var args = new List<string>
         {
+            "--no-playlist", // a link to one video inside a playlist means that video
             "--flat-playlist",
             "--dump-single-json",
+            "--playlist-items", "1:200", // no more than are used below; a big channel would take very long
             "--no-warnings",
+            "--",
             url,
         };
 
@@ -610,17 +742,18 @@ public sealed class MediaPipelineService
         {
             result = await _toolRunner.RunAsync(ytDlpPath, args, workingDirectory, cancellationToken);
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return null;
+            return new LinkResolution(null, null, ex.Message);
         }
 
         if (result.ExitCode != 0 || string.IsNullOrWhiteSpace(result.StandardOutput))
-            return null;
+            return new LinkResolution(null, null, ExtractFailureReason(result));
 
+        // YouTube playlists stay playlists even with one video. Elsewhere, one entry is just a page with a video.
         var parsed = ParsePlaylistResolution(url, result.StandardOutput);
-        if (parsed is null || parsed.VideoUrls.Count == 0)
-            return null;
+        if (parsed is null || (parsed.VideoUrls.Count < 2 && !IsPureYouTubePlaylistUrl(url)))
+            return new LinkResolution(ParseSingleVideo(result.StandardOutput), null, null, CountEntries(result.StandardOutput));
 
         var thumbnailPath = parsed.ThumbnailPath;
         if (!string.IsNullOrWhiteSpace(thumbnailPath) &&
@@ -628,11 +761,52 @@ public sealed class MediaPipelineService
         {
             var slug = BuildPlaylistSlug(url);
             var localThumb = Path.Combine(workingDirectory, "playlist-thumbnails", $"{slug}.jpg");
+            var existed = File.Exists(localThumb);
             var downloaded = await ThumbnailDownloader.DownloadAsync(thumbnailPath, localThumb, cancellationToken);
+            if (downloaded is not null && !existed)
+                new MadeFiles(workingDirectory).Record(downloaded);
             thumbnailPath = downloaded ?? string.Empty;
         }
 
-        return parsed with { ThumbnailPath = thumbnailPath ?? string.Empty };
+        return new LinkResolution(null, parsed with { ThumbnailPath = thumbnailPath ?? string.Empty }, null);
+    }
+
+    private static int CountEntries(string json)
+    {
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(json);
+            return document.RootElement.TryGetProperty("entries", out var entries) && entries.ValueKind == System.Text.Json.JsonValueKind.Array
+                ? Math.Max(1, entries.GetArrayLength())
+                : 1;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return 1;
+        }
+    }
+
+    /// <summary>Reads a video's details, also when a page wraps its only video in a list.</summary>
+    internal static YtDlpMetadata ParseSingleVideo(string json)
+    {
+        var metadata = ParseYtDlpMetadata(json);
+        if (metadata.DurationSeconds is not null)
+            return metadata;
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(json);
+            if (document.RootElement.TryGetProperty("entries", out var entries) &&
+                entries.ValueKind == System.Text.Json.JsonValueKind.Array && entries.GetArrayLength() > 0)
+            {
+                var first = ParseYtDlpMetadata(entries[0].GetRawText());
+                return first with { Title = first.Title ?? metadata.Title };
+            }
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            // Keep what was found.
+        }
+        return metadata;
     }
 
     /// <summary>
@@ -685,15 +859,17 @@ public sealed class MediaPipelineService
                 thumbnailUrl = singleThumbProp.GetString();
             }
 
+            var isYouTube = IsPureYouTubePlaylistUrl(playlistUrl);
             var videoUrls = new List<string>();
             if (root.TryGetProperty("entries", out var entriesProp) && entriesProp.ValueKind == System.Text.Json.JsonValueKind.Array)
             {
                 foreach (var entry in entriesProp.EnumerateArray())
                 {
-                    string? entryUrl = null;
-                    if (entry.TryGetProperty("url", out var entryUrlProp) && entryUrlProp.ValueKind == System.Text.Json.JsonValueKind.String)
-                        entryUrl = entryUrlProp.GetString();
-                    if (string.IsNullOrWhiteSpace(entryUrl) &&
+                    // "url" is the video's page only in short entries. In full ones it is a media file
+                    // whose address soon expires.
+                    var isShortEntry = Text(entry, "_type")?.StartsWith("url", StringComparison.Ordinal) ?? Text(entry, "webpage_url") is null;
+                    var entryUrl = isShortEntry ? Text(entry, "url") : Text(entry, "webpage_url");
+                    if (string.IsNullOrWhiteSpace(entryUrl) && isYouTube &&
                         entry.TryGetProperty("id", out var entryIdProp) &&
                         entryIdProp.ValueKind == System.Text.Json.JsonValueKind.String)
                     {
@@ -701,8 +877,13 @@ public sealed class MediaPipelineService
                         if (!string.IsNullOrWhiteSpace(id))
                             entryUrl = $"https://www.youtube.com/watch?v={id}";
                     }
-                    if (!string.IsNullOrWhiteSpace(entryUrl))
-                        videoUrls.Add(entryUrl);
+                    // The list comes from the site, so accept only web links from it.
+                    if (Uri.TryCreate(entryUrl, UriKind.Absolute, out var entryUri) &&
+                        (entryUri.Scheme == Uri.UriSchemeHttps || entryUri.Scheme == Uri.UriSchemeHttp) &&
+                        !videoUrls.Contains(entryUrl!, StringComparer.Ordinal))
+                    {
+                        videoUrls.Add(entryUrl!);
+                    }
                     if (videoUrls.Count >= 200)
                         break;
                 }
@@ -723,6 +904,9 @@ public sealed class MediaPipelineService
             return null;
         }
     }
+
+    private static string? Text(System.Text.Json.JsonElement element, string property) =>
+        element.TryGetProperty(property, out var value) && value.ValueKind == System.Text.Json.JsonValueKind.String ? value.GetString() : null;
 
     private static string? ExtractQueryParam(Uri uri, string key)
     {
@@ -774,15 +958,16 @@ public sealed class MediaPipelineService
                 channel = channelProp.GetString();
             else if (root.TryGetProperty("uploader", out var uploaderProp) && uploaderProp.ValueKind == System.Text.Json.JsonValueKind.String)
                 channel = uploaderProp.GetString();
-            if (root.TryGetProperty("duration", out var durationProp) && durationProp.TryGetInt32(out var dur))
-                duration = dur;
+            if (root.TryGetProperty("duration", out var durationProp) &&
+                durationProp.ValueKind == System.Text.Json.JsonValueKind.Number && durationProp.GetDouble() is > 0 and < 1e6 and var seconds)
+                duration = (int)Math.Ceiling(seconds);
             if (root.TryGetProperty("thumbnail", out var thumbProp) && thumbProp.ValueKind == System.Text.Json.JsonValueKind.String)
                 thumbnailUrl = thumbProp.GetString();
             if (root.TryGetProperty("channel_url", out var chUrlProp) && chUrlProp.ValueKind == System.Text.Json.JsonValueKind.String)
                 channelUrl = chUrlProp.GetString();
             else if (root.TryGetProperty("uploader_url", out var upUrlProp) && upUrlProp.ValueKind == System.Text.Json.JsonValueKind.String)
                 channelUrl = upUrlProp.GetString();
-            if (root.TryGetProperty("aspect_ratio", out var arProp) && arProp.TryGetDouble(out var ar))
+            if (root.TryGetProperty("aspect_ratio", out var arProp) && arProp.ValueKind == System.Text.Json.JsonValueKind.Number && arProp.TryGetDouble(out var ar))
                 aspectRatio = ar;
 
             return new YtDlpMetadata(title, channel, duration, thumbnailUrl, channelUrl, aspectRatio);
@@ -818,7 +1003,9 @@ public sealed class MediaPipelineService
         string outputPath,
         int videoBitrateKbps,
         bool useHardwareAcceleration,
-        DvdAspectRatio aspectRatio = DvdAspectRatio.Wide16x9)
+        DvdAspectRatio aspectRatio = DvdAspectRatio.Wide16x9,
+        bool isHdr = false,
+        bool hasAudio = true)
     {
         var arguments = new List<string>
         {
@@ -836,6 +1023,10 @@ public sealed class MediaPipelineService
 
         arguments.Add("-i");
         arguments.Add(sourcePath);
+        if (!hasAudio)
+            arguments.AddRange([.. SilentSound, "-map", "0:v:0", "-map", "1:a", "-shortest"]);
+        arguments.Add("-vf");
+        arguments.Add((isHdr ? BlurayClipEncoder.HdrToSdr + "," : "") + FitDvdFrame(targetPreset, aspectRatio));
         arguments.Add("-target");
         arguments.Add(targetPreset);
         arguments.Add("-aspect");
@@ -850,26 +1041,46 @@ public sealed class MediaPipelineService
         return arguments;
     }
 
-    private static string? ResolveSourcePath(string expectedPath)
+    /// <summary>
+    /// Fits any picture into the frame, with black bars where the shapes differ. Differences too small
+    /// to notice are stretched away instead, so ordinary 16:9 and 4:3 videos fill the frame.
+    /// </summary>
+    internal static string FitDvdFrame(string targetPreset, DvdAspectRatio aspectRatio)
     {
-        if (File.Exists(expectedPath))
-        {
-            return expectedPath;
-        }
+        var height = targetPreset.StartsWith("ntsc", StringComparison.Ordinal) ? 480 : 576;
+        var shape = aspectRatio == DvdAspectRatio.Standard4x3 ? "4/3" : "16/9";
+        var ratio = $"(dar/({shape}))";
+        return $"scale=w='if(lt({ratio},0.97),trunc(720*{ratio}/2)*2,720)':h='if(gt({ratio},1.03),trunc({height}/{ratio}/2)*2,{height})'," +
+               $"pad=720:{height}:trunc((ow-iw)/4)*2:trunc((oh-ih)/4)*2";
+    }
 
+    /// <summary>
+    /// The finished download, whatever its extension. A file that isn't listed may be the user's own,
+    /// or cut short: older versions left interrupted downloads looking finished.
+    /// </summary>
+    private static string? FindDownload(string expectedPath, MadeFiles madeFiles) => FilesNamedLike(expectedPath).FirstOrDefault(madeFiles.IsOwn);
+
+    public static bool IsDownloaded(string sourcePath, string outputFolder) => FindDownload(sourcePath, new MadeFiles(outputFolder)) is not null;
+
+    private static string OldDownloadHint(string expectedPath) => ResolveSourcePath(expectedPath) is { } old
+        ? $" TubeBurn can't tell whether the file {old} is complete. To use it, add it with \"Choose videos\"."
+        : string.Empty;
+
+    private static string? ResolveSourcePath(string expectedPath) => FilesNamedLike(expectedPath).FirstOrDefault();
+
+    private static IReadOnlyList<string> FilesNamedLike(string expectedPath)
+    {
         var directory = Path.GetDirectoryName(expectedPath);
         if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
-        {
-            return null;
-        }
+            return [];
 
         var stem = Path.GetFileNameWithoutExtension(expectedPath);
-        var candidates = Directory.EnumerateFiles(directory, $"{stem}*")
-            .Where(path => !path.EndsWith(".part", StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(File.GetLastWriteTimeUtc)
+        return Directory.EnumerateFiles(directory)
+            .Where(path => Path.GetFileNameWithoutExtension(path).Equals(stem, StringComparison.OrdinalIgnoreCase) &&
+                Path.GetExtension(path).ToLowerInvariant() is not (".part" or ".ytdl" or ".jpg" or ".jpeg" or ".png" or ".webp" or ".json"))
+            .OrderByDescending(path => path == expectedPath)
+            .ThenByDescending(File.GetLastWriteTimeUtc)
             .ToList();
-
-        return candidates.FirstOrDefault();
     }
 
     private static async Task<ExternalToolRunResult> RunFfmpegWithProgressAsync(
@@ -995,6 +1206,26 @@ public sealed class MediaPipelineService
         await process.WaitForExitAsync(cancellationToken);
 
         return new ExternalToolRunResult(process.ExitCode, stdoutBuilder.ToString(), stderrBuilder.ToString());
+    }
+
+    /// <summary>One of the user's own files, where a file with the same name is about to be made.</summary>
+    private static MediaPipelineResult? FindOriginalInTheWay(IReadOnlyList<VideoSource> videos)
+    {
+        static string Place(string path) =>
+            Path.Combine(MadeFiles.RealPath(Path.GetDirectoryName(Path.GetFullPath(path))!), Path.GetFileNameWithoutExtension(path));
+
+        var made = videos.Select(static video => video.TranscodedPath)
+            .Concat(videos.Where(static video => !video.IsLocalFile).Select(static video => video.SourcePath))
+            .Where(static path => !string.IsNullOrWhiteSpace(path))
+            .Select(Place)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var original = videos.FirstOrDefault(video => video.IsLocalFile &&
+            (made.Contains(Place(video.SourcePath)) || made.Contains(Place(MadeFiles.RealPath(video.SourcePath)))));
+        return original is null ? null : new MediaPipelineResult(
+            false,
+            $"TubeBurn needs to make a file where '{original.Title}' is ({original.SourcePath}). Choose another output folder, or move that video and add it again.",
+            "Download",
+            original.Url);
     }
 
     private static MediaPipelineResult? ValidateUniqueArtifactPaths(IReadOnlyList<VideoSource> videos)

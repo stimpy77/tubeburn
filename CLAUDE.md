@@ -79,6 +79,15 @@ Two-level interactive menus: Channel Select (VMGM, Level 1) → Video Select (VT
 
 Menu rendering: SkiaSharp in Infrastructure generates PNG backgrounds → ffmpeg encodes to MPEG-2 PS. Domain models (`MenuButton`, `MenuPage`, `ButtonNavigation`, `DvdButtonCommand`) define layout; `MenuHighlightPlanner` plans pages.
 
+### Submenus and Video Sources
+
+- `MainWindowViewModel.Queue` is the flat list of videos; `Submenus` (`SubmenuGroup`) is derived from it by `SyncSubmenus`, which also keeps the queue in disc order. A video belongs to its playlist or channel unless `MenuId` puts it elsewhere. Empty custom submenus are saved (`BuildProject(forSaving: true)`) but never authored.
+- `ChannelProject` is any submenu; `Kind` tells channels, playlists and custom ones apart.
+- A local video has a `file://` `Url`, and its `SourcePath` is the user's **original file**. Never delete, move or rewrite it. The output folder can also hold the user's other files, so everything TubeBurn writes there is listed with `MadeFiles.Record`, and only listed files are deleted. Write unfinished files in a `PartialFolder`, then move them into place.
+- `MainWindow.Lookups.cs` finds out what each link or file is (`MediaPipelineService.ResolveLinkAsync`, `LocalVideoProbe`). Links are untrusted: pass them to yt-dlp as separate arguments after `--`.
+- Builds go through `RunBuildAsync` and `ExecuteFromStageAsync`. A finished disc or converted video is reused only when `MediaSignature`/`MenuSignature` still match, so add new settings that affect the disc to those (and to `DvdFormat` or the Blu-ray cache key if they change the encoding).
+- The window has a Basic and an Advanced view in one layout, switched by `IsAdvanced`. New settings belong in Advanced. Save every setting: add it to `ProjectSettings`, `BuildProject`, `LoadProject` and `SavedProperties` (New resets by loading the default project).
+
 ### External Tool Integration
 
 `ExternalToolPathResolver` checks: configured path → OS default locations → system PATH. Tools: yt-dlp, ffmpeg, tsMuxeR (Blu-ray only; also looked for in the app data folder `TubeBurn/tools`), dvdauthor (fallback), mkisofs, growisofs, ImgBurn (Windows opt-in), VLC.

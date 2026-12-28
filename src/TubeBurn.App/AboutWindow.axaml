@@ -7,16 +7,16 @@
         CanResize="False"
         ShowInTaskbar="False"
         WindowStartupLocation="CenterOwner"
-        Background="#0B1020">
+        Background="#141312">
     <StackPanel Margin="28,24" Spacing="8">
         <Image Source="avares://TubeBurn.App/Assets/logo-256.png"
                Width="144" Height="144"
                AutomationProperties.Name="TubeBurn logo" />
-        <TextBlock x:Name="VersionText" Foreground="#A9B4D0" HorizontalAlignment="Center" />
-        <TextBlock Text="Burns YouTube videos to DVD, with menus."
+        <TextBlock x:Name="VersionText" Foreground="#ABA39A" HorizontalAlignment="Center" />
+        <TextBlock Text="Burns online and local videos to DVD and Blu‑ray, with menus."
                    Foreground="White" TextWrapping="Wrap" TextAlignment="Center" Margin="0,8,0,0" />
-        <TextBlock Text="Copyright © 2025 Jonathan M Davis&#10;Released under the MIT License"
-                   Foreground="#A9B4D0" FontSize="12" TextAlignment="Center" Margin="0,4,0,0" />
+        <TextBlock x:Name="CopyrightText"
+                   Foreground="#ABA39A" FontSize="12" TextAlignment="Center" Margin="0,4,0,0" />
         <HyperlinkButton Content="github.com/stimpy77/tubeburn"
                          NavigateUri="https://github.com/stimpy77/tubeburn"
                          HorizontalAlignment="Center" />

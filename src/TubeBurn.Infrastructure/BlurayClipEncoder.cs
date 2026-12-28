@@ -5,8 +5,8 @@ using TubeBurn.Domain;
 
 namespace TubeBurn.Infrastructure;
 
-/// <summary>What the encoder needs to know about a downloaded video.</summary>
-public sealed record SourceMediaInfo(double FrameRate, TimeSpan Duration, bool HasAudio);
+/// <summary>What the encoder needs to know about a video.</summary>
+public sealed record SourceMediaInfo(double FrameRate, TimeSpan Duration, bool HasAudio, bool IsHdr = false);
 
 /// <summary>
 /// Makes the clips of a Blu-ray disc: ffmpeg encodes H.264 video and Dolby Digital audio, and tsMuxeR
@@ -15,6 +15,8 @@ public sealed record SourceMediaInfo(double FrameRate, TimeSpan Duration, bool H
 public sealed partial class BlurayClipEncoder(string ffmpegPath, string tsMuxerPath, IExternalToolRunner? toolRunner = null)
 {
     private const string InterlaceFilter = "interlace=scan=tff:lowpass=complex";
+    /// <summary>Converts HDR, as phones record it, to the ordinary colors discs hold. Without it the picture looks washed out.</summary>
+    internal const string HdrToSdr = "scale=out_transfer=bt709:out_primaries=bt709:out_color_matrix=bt709:out_range=tv,format=yuv420p";
     private const string Bt709 = "out_color_matrix=bt709:out_range=tv";
     // Data arrives this long before it is shown. The encoder's buffer must not hold more than that much
     // video, or a busy scene at the start would have to arrive faster than players can read.
@@ -40,15 +42,11 @@ public sealed partial class BlurayClipEncoder(string ffmpegPath, string tsMuxerP
     {
         // Without an output, ffmpeg describes the file and exits with an error.
         var result = await _toolRunner.RunAsync(ffmpegPath, ["-hide_banner", "-i", sourcePath], workingDirectory, cancellationToken);
-        // Encoding HDR as is would make it look washed out.
-        if (HdrPattern().IsMatch(result.StandardError))
-        {
-            throw new InvalidDataException(
-                $"{Path.GetFileName(sourcePath)} is an HDR video, which Blu-ray cannot show. Delete it from the downloads folder and build again to fetch the standard version.");
-        }
         return ParseProbe(result.StandardError)
             ?? throw new InvalidDataException($"ffmpeg found no usable video in {Path.GetFileName(sourcePath)}.");
     }
+
+    internal static bool IsHdr(string ffmpegOutput) => HdrPattern().IsMatch(ffmpegOutput);
 
     internal static SourceMediaInfo? ParseProbe(string ffmpegOutput)
     {
@@ -62,7 +60,8 @@ public sealed partial class BlurayClipEncoder(string ffmpegPath, string tsMuxerP
         return new SourceMediaInfo(
             rate.Success ? double.Parse(rate.Groups[1].Value, CultureInfo.InvariantCulture) : 0,
             TimeSpan.Parse(duration.Groups[1].Value, CultureInfo.InvariantCulture),
-            ffmpegOutput.Split('\n').Any(line => line.Contains(" Audio: ")));
+            ffmpegOutput.Split('\n').Any(line => line.Contains(" Audio: ")),
+            IsHdr(ffmpegOutput));
     }
 
     /// <summary>Arguments that encode a video to <paramref name="videoPath"/> and <paramref name="audioPath"/>.</summary>
@@ -76,11 +75,12 @@ public sealed partial class BlurayClipEncoder(string ffmpegPath, string tsMuxerP
         var timing = progressive ? $"fps={frameRate}:start_time=0" : $"fps={fieldRate}:start_time=0,{InterlaceFilter}";
 
         const string fit = $"scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:{Bt709}";
+        var input = source.IsHdr ? $"[0:v:0]{HdrToSdr}," : "[0:v:0]";
         var picture = blurFill
-            ? "[0:v:0]scale=trunc(iw*sar/2)*2:ih,setsar=1,split[bg][fg];" +
+            ? $"{input}scale=trunc(iw*sar/2)*2:ih,setsar=1,split[bg][fg];" +
               $"[bg]scale=1920:1080:force_original_aspect_ratio=increase:{Bt709},crop=1920:1080,gblur=sigma=40{(vignette ? ",vignette=PI/4" : "")}[blurred];" +
               $"[fg]{fit}[scaled];[blurred][scaled]overlay=(W-w)/2:(H-h)/2"
-            : $"[0:v:0]scale=trunc(iw*sar/2)*2:ih,setsar=1,{fit},pad=1920:1080:-1:-1";
+            : $"{input}scale=trunc(iw*sar/2)*2:ih,setsar=1,{fit},pad=1920:1080:-1:-1";
 
         List<string> arguments = ["-y", "-progress", "pipe:1", "-nostats", "-i", sourcePath];
         if (!source.HasAudio)

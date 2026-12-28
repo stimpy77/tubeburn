@@ -18,6 +18,7 @@ public sealed class UiAutomationTests
         var closed = false;
         about.Closed += (_, _) => closed = true;
         about.Show();
+        Assert.Matches(@"^Copyright © 20\d\d Jonathan M Davis\n", about.FindControl<TextBlock>("CopyrightText")!.Text);
 
         Assert.Matches(@"^Version \d+\.\d+\.\d+$", about.FindControl<TextBlock>("VersionText")!.Text);
 
@@ -57,22 +58,22 @@ public sealed class UiAutomationTests
     }
 
     [AvaloniaFact]
-    public async Task BuildAndBurn_button_triggers_external_bridge_workflow()
+    public async Task Building_without_ffmpeg_never_makes_a_disc_without_menus()
     {
         var previousBurnDisable = Environment.GetEnvironmentVariable("TB_DISABLE_BURN");
         Environment.SetEnvironmentVariable("TB_DISABLE_BURN", "1");
 
         var window = CreateWindow();
         var viewModel = (MainWindowViewModel)window.DataContext!;
-        viewModel.PendingUrls = "https://example.com/test/build-one\nhttps://example.com/test/build-two";
-        Click(window, "AddUrlsButton");
-        Assert.NotEmpty(viewModel.Queue);
-
         // Force tool discovery to skip media pipeline by pointing to non-existent tools.
         // The test seeds fake transcoded files so the authoring pipeline can run without
         // needing real yt-dlp/ffmpeg execution.
         viewModel.YtDlpToolPath = "/nonexistent/yt-dlp";
         viewModel.FfmpegToolPath = "/nonexistent/ffmpeg";
+
+        viewModel.PendingUrls = "https://example.com/test/build-one\nhttps://example.com/test/build-two";
+        Click(window, "AddUrlsButton");
+        Assert.NotEmpty(viewModel.Queue);
 
         var tempRoot = Path.Combine(Path.GetTempPath(), $"tubeburn-headless-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempRoot);
@@ -103,17 +104,10 @@ public sealed class UiAutomationTests
             }
 
             Assert.False(viewModel.IsBusy);
-            var workingDirectoryActivity = Assert.Single(
-                viewModel.RecentActivity,
-                item => item.Contains("Working directory:", StringComparison.OrdinalIgnoreCase));
-            var workingDirectory = workingDirectoryActivity.Split("Working directory:", StringSplitOptions.TrimEntries)[1];
-
-            // Successful burn now empties output folder by design, so working artifacts
-            // may no longer exist at this point.
-            Assert.StartsWith(outputRoot, workingDirectory, StringComparison.OrdinalIgnoreCase);
-            Assert.Empty(Directory.EnumerateFileSystemEntries(outputRoot));
-            Assert.NotEqual("Idle", viewModel.CurrentStage);
-            Assert.NotEqual("Ready", viewModel.BuildStatus);
+            Assert.Contains("ffmpeg is needed to convert the videos and make the menus", viewModel.BuildStatus);
+            Assert.Empty(viewModel.LastAuthoredWorkingDirectory);
+            Assert.Empty(Directory.EnumerateFiles(outputRoot, "*.iso", SearchOption.AllDirectories));
+            Assert.Empty(Directory.EnumerateDirectories(outputRoot, "VIDEO_TS", SearchOption.AllDirectories));
         }
         finally
         {

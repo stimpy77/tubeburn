@@ -300,6 +300,7 @@ public sealed class AuthoringPipelineTests
         var source4x3 = Path.Combine(sourceDir, "narrow.mp4");
         File.WriteAllBytes(source16x9, [0x01]);
         File.WriteAllBytes(source4x3, [0x02]);
+        new MadeFiles(workDir).Record(source16x9, source4x3);
 
         // Create fake tool executables so ExternalToolPathResolver.Resolve finds them
         var fakeYtDlp = Path.Combine(workDir, "yt-dlp.exe");
@@ -313,7 +314,8 @@ public sealed class AuthoringPipelineTests
         var wideTranscoded = Path.Combine(transcodeDir, "wide.mpg");
         File.WriteAllBytes(wideTranscoded, [0x00, 0x01]);
         var manifest = new TranscodeManifest();
-        manifest.RecordEntry(wideTranscoded, "https://youtube.com/watch?v=wide", 6000);
+        manifest.RecordEntry(wideTranscoded, MediaPipelineService.SourceKey(
+            new VideoSource("https://youtube.com/watch?v=wide", "", "", TimeSpan.Zero, source16x9, wideTranscoded), source16x9), 6000, "Ntsc Wide16x9");
         manifest.Save(transcodeDir);
 
         var project = new TubeBurnProject(

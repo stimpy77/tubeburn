@@ -19,6 +19,8 @@ public partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
+            if (OperatingSystem.IsMacOS())
+                MacDockIcon.Set();
             AppLog.Info("Creating main window and view model.");
             desktop.MainWindow = new MainWindow
             {

@@ -130,6 +130,7 @@ public sealed class BlurayProjectTests
             }));
 
             var project = Project(directory, DiscMediaKind.Bd25, [("film", "One"), ("talk", "One"), ("silent", "Two"), ("square", "Two")]);
+            new MadeFiles(project.Settings.OutputDirectory).Record(project.Videos.Select(video => video.SourcePath));
             var working = Path.Combine(directory, "work");
             var media = await new MediaPipelineService().ExecuteAsync(project, working, null, CancellationToken.None, skipDownload: true);
             Assert.True(media.Succeeded, media.Summary);

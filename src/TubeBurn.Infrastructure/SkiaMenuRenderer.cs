@@ -62,14 +62,14 @@ public static class SkiaMenuRenderer
         var width = 720;
         var height = standard == VideoStandard.Ntsc ? 480 : 576;
 
-        var safeName = string.Join("_", page.MenuId.Split(Path.GetInvalidFileNameChars()));
+        var safeName = string.Concat(page.MenuId.Take(40).Select(static ch => char.IsAsciiLetterOrDigit(ch) ? ch : '_'));
         var pngPath = Path.Combine(outputDirectory, $"menu-{safeName}-p{page.PageNumber}.png");
         var mpgPath = Path.Combine(outputDirectory, $"menu-{safeName}-p{page.PageNumber}.mpg");
 
         RenderToPng(page, width, height, pngPath, fontFamily, fontSize);
 
         var target = standard == VideoStandard.Ntsc ? "ntsc-dvd" : "pal-dvd";
-        var args = $"-loop 1 -i \"{pngPath}\" -t 1 -target {target} -aspect 16:9 -an -y \"{mpgPath}\"";
+        string[] args = ["-f", "image2", "-pattern_type", "none", "-loop", "1", "-i", pngPath, "-t", "1", "-target", target, "-aspect", "16:9", "-an", "-y", mpgPath];
         var success = await RunFfmpegAsync(ffmpegPath, args, cancellationToken);
 
         if (!success)
@@ -552,12 +552,10 @@ public static class SkiaMenuRenderer
 
     // ── ffmpeg encoding ──────────────────────────────────────────────
 
-    private static async Task<bool> RunFfmpegAsync(string ffmpegPath, string arguments, CancellationToken cancellationToken)
+    private static async Task<bool> RunFfmpegAsync(string ffmpegPath, IEnumerable<string> arguments, CancellationToken cancellationToken)
     {
-        var psi = new ProcessStartInfo
+        var psi = new ProcessStartInfo(ffmpegPath, arguments)
         {
-            FileName = ffmpegPath,
-            Arguments = arguments,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,

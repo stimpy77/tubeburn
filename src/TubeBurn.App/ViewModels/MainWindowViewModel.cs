@@ -13,13 +13,13 @@ using TubeBurn.Infrastructure;
 
 namespace TubeBurn.App.ViewModels;
 
-public sealed class MainWindowViewModel : ObservableObject
+public sealed partial class MainWindowViewModel : ObservableObject
 {
-    private readonly SolidColorBrush _doneBrush = new(Color.Parse("#22C55E"));
+    private readonly SolidColorBrush _doneBrush = new(Color.Parse("#5FB7A6"));
     private readonly SolidColorBrush _activeBrush = new(Color.Parse("#FF6A3D"));
-    private readonly SolidColorBrush _pendingBrush = new(Color.Parse("#465474"));
-    private readonly SolidColorBrush _missingBrush = new(Color.Parse("#EF4444"));
-    private readonly SolidColorBrush _availableBrush = new(Color.Parse("#38BDF8"));
+    private readonly SolidColorBrush _pendingBrush = new(Color.Parse("#6E675F"));
+    private readonly SolidColorBrush _missingBrush = new(Color.Parse("#FF6B6B"));
+    private readonly SolidColorBrush _availableBrush = new(Color.Parse("#5FB7A6"));
 
     private string _pendingUrls = string.Empty;
     private string _outputFolder = string.Empty;
@@ -55,7 +55,7 @@ public sealed class MainWindowViewModel : ObservableObject
     private bool _isBusy;
     private Bitmap? _menuPreviewImage;
     private string _menuPreviewLabel = string.Empty;
-    private List<MenuPage> _previewPages = new();
+    private List<(MenuPage Page, string MenuKey)> _previewPages = new();
     private int _previewPageIndex;
     private bool _isPreviewBusy;
     private bool _isMetadataBusy;
@@ -66,8 +66,6 @@ public sealed class MainWindowViewModel : ObservableObject
     private string _selectedFontFamily = "Open Sans SemiCondensed";
     private int _selectedFontSize = 24;
     private bool _groupPlaylistsAsChannels = true;
-    private readonly Dictionary<string, (string PlaylistUrl, string PlaylistTitle, string PlaylistThumbnailPath)> _pendingPlaylistTags =
-        new(StringComparer.OrdinalIgnoreCase);
 
     public MainWindowViewModel()
     {
@@ -80,7 +78,7 @@ public sealed class MainWindowViewModel : ObservableObject
         AuthorBackends = new ObservableCollection<BackendOption>
         {
             new() { Label = "Native", Value = "NativePort", IsEnabled = true },
-            new() { Label = "External (dvdauthor)", Value = "ExternalBridge", IsEnabled = false },
+            new() { Label = "dvdauthor (no menus)", Value = "ExternalBridge", IsEnabled = false },
         };
         BurnBackends = OperatingSystem.IsMacOS()
             ? new ObservableCollection<BackendOption>
@@ -107,9 +105,13 @@ public sealed class MainWindowViewModel : ObservableObject
         CommandPreview = new ObservableCollection<string>();
         AvailableBurnDrives = new ObservableCollection<string> { AutoBurnDriveLabel };
 
+        Queue.CollectionChanged += OnQueueChanged;
+        PropertyChanged += OnOwnPropertyChanged;
         ResetPipelineStages();
         LoadProject(CreateDefaultProject());
-        AddRecentActivity("Workspace initialized.");
+        RecentActivity.Clear();
+        BuildStatus = "Ready";
+        IsEdited = false;
     }
 
     public string Title { get; }
@@ -356,6 +358,7 @@ public sealed class MainWindowViewModel : ObservableObject
             if (SetProperty(ref _lastFailureDetail, value))
             {
                 OnPropertyChanged(nameof(FailurePanelText));
+                OnPropertyChanged(nameof(HasFailure));
             }
         }
     }
@@ -365,6 +368,8 @@ public sealed class MainWindowViewModel : ObservableObject
         get => _logFilePath;
         set => SetProperty(ref _logFilePath, value);
     }
+
+    public bool HasFailure => !string.IsNullOrWhiteSpace(LastFailureDetail);
 
     public string FailurePanelText =>
         string.IsNullOrWhiteSpace(LastFailureDetail) ? "No failures in current run." : LastFailureDetail;
@@ -468,7 +473,12 @@ public sealed class MainWindowViewModel : ObservableObject
     public string SelectedFontFamily
     {
         get => _selectedFontFamily;
-        set => SetProperty(ref _selectedFontFamily, value);
+        set
+        {
+            // The list has no selection when the project's font isn't on this computer; keep the font's name.
+            if (value is not null)
+                SetProperty(ref _selectedFontFamily, value);
+        }
     }
 
     public bool GroupPlaylistsAsChannels
@@ -476,21 +486,6 @@ public sealed class MainWindowViewModel : ObservableObject
         get => _groupPlaylistsAsChannels;
         set => SetProperty(ref _groupPlaylistsAsChannels, value);
     }
-
-    /// <summary>
-    /// Staged playlist metadata keyed by video URL. Populated by
-    /// MainWindow.ExpandPlaylistUrlsInPendingAsync before the URLs are pushed
-    /// into PendingUrls, then consumed by AddPendingUrlsToQueue to stamp
-    /// QueuedVideoItems with their parent playlist.
-    /// </summary>
-    public void StagePlaylistTag(string videoUrl, string playlistUrl, string playlistTitle, string playlistThumbnailPath)
-    {
-        if (string.IsNullOrWhiteSpace(videoUrl))
-            return;
-        _pendingPlaylistTags[videoUrl] = (playlistUrl, playlistTitle, playlistThumbnailPath);
-    }
-
-    public void ClearPendingPlaylistTags() => _pendingPlaylistTags.Clear();
 
     public int SelectedFontSize
     {
@@ -505,26 +500,32 @@ public sealed class MainWindowViewModel : ObservableObject
     {
         var rawUrls = PendingUrls
             .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Distinct(StringComparer.Ordinal)
             .ToList();
 
         if (rawUrls.Count == 0)
         {
-            BuildStatus = "Paste at least one URL first.";
+            BuildStatus = "Paste at least one link first.";
             return;
         }
 
-        var existing = new HashSet<string>(Queue.Select(static item => item.Url), StringComparer.OrdinalIgnoreCase);
-        var usedNames = new HashSet<string>(
-            Queue.Select(item => Path.GetFileNameWithoutExtension(item.SourcePath) ?? string.Empty)
-                .Where(static name => !string.IsNullOrWhiteSpace(name)),
-            StringComparer.OrdinalIgnoreCase);
+        var existing = new HashSet<string>(Queue.Select(static item => item.Url), StringComparer.Ordinal);
+        var usedNames = UsedFileNames();
         var added = 0;
+        var unreadable = 0;
+        var files = new List<string>();
 
-        foreach (var url in rawUrls)
+        foreach (var line in rawUrls)
         {
-            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            if (AsLocalPath(line) is { } path)
             {
+                files.Add(path);
+                continue;
+            }
+
+            if (AsWebUrl(line) is not { } url)
+            {
+                unreadable++;
                 continue;
             }
 
@@ -533,44 +534,44 @@ public sealed class MainWindowViewModel : ObservableObject
                 continue;
             }
 
-            var mediaBaseName = EnsureUniqueSlug(CreateMediaBaseName(uri, url), usedNames);
-            usedNames.Add(mediaBaseName);
-
-            var sourcePath = Path.Combine(OutputFolder, "downloads", $"{mediaBaseName}.mp4");
-            var transcodedPath = Path.Combine(OutputFolder, "transcoded", $"{mediaBaseName}{TranscodedExtension}");
-
-            var item = new QueuedVideoItem
-            {
-                Url = url,
-                Title = HumanizeSlug(GetDisplaySlug(uri, mediaBaseName)),
-                Channel = string.Empty,
-                Duration = "--:--",
-                Status = "Queued",
-                Detail = "Fetching metadata...",
-                Progress = 0,
-                SourcePath = sourcePath,
-                TranscodedPath = transcodedPath,
-                EstimatedSizeBytes = 0,
-                IsEstimating = true,
-            };
-
-            if (_pendingPlaylistTags.TryGetValue(url, out var tag))
-            {
-                item.PlaylistUrl = tag.PlaylistUrl;
-                item.PlaylistTitle = tag.PlaylistTitle;
-                item.PlaylistThumbnailPath = tag.PlaylistThumbnailPath;
-            }
-
+            var item = CreateOnlineItem(url, usedNames);
+            item.MenuId = AddToSubmenuId;
             Queue.Add(item);
 
             added++;
         }
 
-        _pendingPlaylistTags.Clear();
-        BuildStatus = added > 0 ? $"Added {added} URL(s) to the queue." : "No new valid URLs were added.";
-        AddRecentActivity(BuildStatus);
         PendingUrls = string.Empty;
+        added += files.Count > 0 ? AddLocalFiles(files, AddToSubmenuId) : 0;
+        BuildStatus = added > 0 ? $"Added {CountOf(added, "video")}." : "Nothing new to add.";
+        if (unreadable > 0)
+            BuildStatus += $" {CountOf(unreadable, "line")} didn't look like a link.";
+        AddRecentActivity(BuildStatus);
         RefreshMetrics();
+    }
+
+    private HashSet<string> UsedFileNames() => new(
+        Queue.Select(item => Path.GetFileNameWithoutExtension(item.TranscodedPath) ?? string.Empty)
+            .Where(static name => !string.IsNullOrWhiteSpace(name)),
+        StringComparer.OrdinalIgnoreCase);
+
+    private QueuedVideoItem CreateOnlineItem(string url, HashSet<string> usedNames, int playlistDepth = 0)
+    {
+        var uri = new Uri(url);
+        var mediaBaseName = EnsureUniqueSlug(CreateMediaBaseName(uri, url), usedNames);
+        usedNames.Add(mediaBaseName);
+        return new QueuedVideoItem
+        {
+            Url = url,
+            PlaylistDepth = playlistDepth,
+            Title = HumanizeSlug(mediaBaseName),
+            OriginalTitle = HumanizeSlug(mediaBaseName),
+            Status = "Reading link",
+            Detail = "Fetching metadata...",
+            SourcePath = Path.Combine(OutputFolder, "downloads", $"{mediaBaseName}.mp4"),
+            TranscodedPath = Path.Combine(OutputFolder, "transcoded", $"{mediaBaseName}{TranscodedExtension}"),
+            IsEstimating = true,
+        };
     }
 
     public void ImportUrlsFromText(string content)
@@ -598,9 +599,20 @@ public sealed class MainWindowViewModel : ObservableObject
     public void LoadProject(TubeBurnProject project)
     {
         ArgumentNullException.ThrowIfNull(project);
+        if (project.Settings?.OutputDirectory is null || project.Channels is null ||
+            project.Channels.Any(static channel => channel?.Name is null || channel.Videos is null ||
+                channel.Videos.Any(static video => video?.Url is null || video.Title is null || LocalVideo.IsLocalUrl(video.Url) && string.IsNullOrWhiteSpace(video.SourcePath))))
+        {
+            // Checked before anything on screen is replaced.
+            throw new InvalidOperationException("This isn't a complete TubeBurn project.");
+        }
 
+        ProjectNumber++;
+        using var batch = BatchMenuChanges(markEdited: false);
+        Submenus.Clear();
         Queue.Clear();
         ChannelOverrides.Clear();
+        ProjectName = string.IsNullOrWhiteSpace(project.Name) || project.Name == LegacyProjectName ? UntitledProject : project.Name;
 
         OutputFolder = project.Settings.OutputDirectory;
         SelectedVideoStandard = project.Settings.Standard == VideoStandard.Ntsc ? "NTSC" : "PAL";
@@ -642,18 +654,28 @@ public sealed class MainWindowViewModel : ObservableObject
             : project.Settings.FontFamily;
         SelectedFontSize = project.Settings.FontSize > 0 ? project.Settings.FontSize : 24;
         GroupPlaylistsAsChannels = project.Settings.PlaylistHandling == PlaylistHandling.GroupAsChannel;
+        BurnEnabled = project.Settings.BurnEnabled ?? BurnEnabled;
+        EjectAfterBurn = project.Settings.EjectAfterBurn ?? EjectAfterBurn;
         var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var channel in project.Channels)
         {
-            var isPlaylistGroup = MediaPipelineService.IsPureYouTubePlaylistUrl(channel.ChannelUrl);
+            var kind = channel.Kind == SubmenuKind.Channel && MediaPipelineService.IsPureYouTubePlaylistUrl(channel.ChannelUrl)
+                ? SubmenuKind.Playlist
+                : channel.Kind;
+            var isPlaylistGroup = kind == SubmenuKind.Playlist;
+            var isCustomGroup = kind == SubmenuKind.Custom;
+            var isWebChannel = !isPlaylistGroup && !isCustomGroup && AsWebUrl(channel.ChannelUrl) is not null;
 
             foreach (var video in channel.Videos)
             {
                 var uri = Uri.TryCreate(video.Url, UriKind.Absolute, out var parsed)
                     ? parsed
                     : new Uri("https://invalid.local/placeholder");
-                var mediaBaseName = EnsureUniqueSlug(CreateMediaBaseName(uri, video.Url), usedNames);
+                var isLocal = LocalVideo.IsLocalUrl(video.Url);
+                var belongsElsewhere = isCustomGroup || video.IsMoved;
+                var mediaBaseName = EnsureUniqueSlug(
+                    isLocal ? CreateLocalBaseName(video.SourcePath, video.Url) : CreateMediaBaseName(uri, video.Url), usedNames);
                 usedNames.Add(mediaBaseName);
 
                 var transcodedPath = Path.Combine(OutputFolder, "transcoded", $"{mediaBaseName}{TranscodedExtension}");
@@ -664,52 +686,50 @@ public sealed class MainWindowViewModel : ObservableObject
                 {
                     Url = video.Url,
                     Title = video.Title,
-                    Channel = IsHostnameLikeChannel(channel.Name) ? string.Empty : channel.Name,
-                    ChannelUrl = isPlaylistGroup ? string.Empty : channel.ChannelUrl,
+                    IsTitleEdited = video.IsTitleEdited,
+                    OriginalTitle = string.IsNullOrEmpty(video.OriginalTitle) ? video.Title : video.OriginalTitle,
+                    MenuId = belongsElsewhere ? MenuKeyOf(channel) : string.Empty,
+                    Channel = belongsElsewhere || IsHostnameLikeChannel(channel.Name) ? string.Empty : channel.Name,
+                    ChannelUrl = isWebChannel && !belongsElsewhere ? channel.ChannelUrl : string.Empty,
                     Duration = video.Duration == TimeSpan.Zero ? "--:--" : video.Duration.ToString(@"hh\:mm\:ss"),
                     Status = "Queued",
                     Detail = hasTranscoded ? "Loaded from project file." : (hasDuration ? "Loaded from project file." : "Fetching metadata..."),
                     Progress = 0,
-                    SourcePath = Path.Combine(OutputFolder, "downloads", $"{mediaBaseName}.mp4"),
+                    SourcePath = isLocal ? video.SourcePath : Path.Combine(OutputFolder, "downloads", $"{mediaBaseName}.mp4"),
                     TranscodedPath = transcodedPath,
                     ThumbnailPath = video.ThumbnailPath,
                     AspectRatio = video.AspectRatio,
-                    ChannelBannerPath = isPlaylistGroup ? string.Empty : channel.BannerImagePath,
-                    ChannelAvatarPath = isPlaylistGroup ? string.Empty : channel.AvatarImagePath,
+                    ChannelBannerPath = isPlaylistGroup || belongsElsewhere ? string.Empty : channel.BannerImagePath,
+                    ChannelAvatarPath = isPlaylistGroup || belongsElsewhere ? string.Empty : channel.AvatarImagePath,
                     EstimatedSizeBytes = hasTranscoded
                         ? new FileInfo(transcodedPath).Length
                         : (hasDuration ? video.EstimatedSizeBytes : 0),
                     IsEstimating = !hasTranscoded && !hasDuration,
                 };
 
-                if (isPlaylistGroup)
+                if (isPlaylistGroup && !belongsElsewhere)
                 {
                     item.PlaylistUrl = channel.ChannelUrl;
                     item.PlaylistTitle = channel.Name;
                     item.PlaylistThumbnailPath = channel.AvatarImagePath;
                 }
 
+                if (belongsElsewhere && video.Origin is { } origin)
+                {
+                    item.Channel = origin.Channel ?? string.Empty;
+                    item.ChannelUrl = AsWebUrl(origin.ChannelUrl) ?? string.Empty;
+                    item.PlaylistUrl = origin.PlaylistUrl ?? string.Empty;
+                    item.PlaylistTitle = origin.PlaylistTitle ?? string.Empty;
+                    item.PlaylistThumbnailPath = origin.PlaylistThumbnailPath ?? string.Empty;
+                }
+
                 Queue.Add(item);
             }
         }
 
-        // Restore channel overrides from saved project.
-        // channel.Name = YouTube name, channel.ChannelNameOverride = user edit (if any).
-        foreach (var channel in project.Channels)
-        {
-            if (string.IsNullOrWhiteSpace(channel.Name))
-                continue;
-
-            // Use ChannelUrl as key; fall back to Name for old projects without URLs.
-            var key = !string.IsNullOrWhiteSpace(channel.ChannelUrl) ? channel.ChannelUrl : channel.Name;
-            var entry = new ChannelOverrideEntry(key, channel.Name);
-            if (channel.ChannelNameOverride is not null)
-                entry.DisplayName = channel.ChannelNameOverride;
-            ChannelOverrides.Add(entry);
-        }
-
-        PendingUrls = string.Join(Environment.NewLine, Queue.Select(static item => item.Url));
-        BuildStatus = $"Loaded project '{project.Name}'.";
+        RestoreSubmenus(project.Channels);
+        PendingUrls = string.Empty;
+        BuildStatus = $"Loaded '{ProjectName}'.";
         CurrentStage = "Idle";
         OverallProgress = 0;
         CommandPreview.Clear();
@@ -719,7 +739,8 @@ public sealed class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(ProjectSummary));
     }
 
-    public TubeBurnProject BuildProject()
+    /// <param name="forSaving">Also includes submenus without videos, which are never put on a disc.</param>
+    public TubeBurnProject BuildProject(bool forSaving = false)
     {
         var settings = new ProjectSettings(
             ParseStandard(SelectedVideoStandard),
@@ -746,70 +767,11 @@ public sealed class MainWindowViewModel : ObservableObject
             ForceWidescreen: ForceWidescreen,
             FontFamily: SelectedFontFamily,
             FontSize: SelectedFontSize,
-            PlaylistHandling: GroupPlaylistsAsChannels ? PlaylistHandling.GroupAsChannel : PlaylistHandling.Expand);
+            PlaylistHandling: GroupPlaylistsAsChannels ? PlaylistHandling.GroupAsChannel : PlaylistHandling.Expand,
+            BurnEnabled: BurnEnabled,
+            EjectAfterBurn: EjectAfterBurn);
 
-        var channels = Queue
-            .GroupBy(
-                item =>
-                {
-                    // Playlist-derived items group together under the playlist URL.
-                    if (!string.IsNullOrWhiteSpace(item.PlaylistUrl))
-                        return item.PlaylistUrl;
-                    // Otherwise group by ChannelUrl when available (stable across name changes).
-                    if (!string.IsNullOrWhiteSpace(item.ChannelUrl))
-                        return item.ChannelUrl;
-                    var ch = item.Channel?.Trim();
-                    return string.IsNullOrWhiteSpace(ch) || IsHostnameLikeChannel(ch) ? "Imported Videos" : ch;
-                },
-                StringComparer.OrdinalIgnoreCase)
-            .Select(group =>
-            {
-                var items = group.ToList();
-                var videos = items.Select(item => ToVideoSource(item)).ToList();
-                var isPlaylistGroup = items.Any(i => !string.IsNullOrWhiteSpace(i.PlaylistUrl));
-                var firstThumb = videos.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v.ThumbnailPath))?.ThumbnailPath ?? string.Empty;
-
-                string youtubeName;
-                string bannerPath;
-                string avatarPath;
-                string groupUrl;
-
-                if (isPlaylistGroup)
-                {
-                    var playlistTitle = items.FirstOrDefault(i => !string.IsNullOrWhiteSpace(i.PlaylistTitle))?.PlaylistTitle;
-                    var playlistThumb = items.FirstOrDefault(i => !string.IsNullOrWhiteSpace(i.PlaylistThumbnailPath))?.PlaylistThumbnailPath;
-                    youtubeName = string.IsNullOrWhiteSpace(playlistTitle) ? "Playlist" : playlistTitle!;
-                    bannerPath = !string.IsNullOrWhiteSpace(playlistThumb) ? playlistThumb! : firstThumb;
-                    avatarPath = !string.IsNullOrWhiteSpace(playlistThumb) ? playlistThumb! : firstThumb;
-                    groupUrl = group.Key;
-                }
-                else
-                {
-                    var bannerFromChannel = items.FirstOrDefault(i => !string.IsNullOrWhiteSpace(i.ChannelBannerPath))?.ChannelBannerPath;
-                    var avatarFromChannel = items.FirstOrDefault(i => !string.IsNullOrWhiteSpace(i.ChannelAvatarPath))?.ChannelAvatarPath;
-                    var rawChannel = items.FirstOrDefault(i => !string.IsNullOrWhiteSpace(i.Channel))?.Channel?.Trim();
-                    youtubeName = rawChannel ?? "Imported Videos";
-                    if (string.IsNullOrWhiteSpace(youtubeName) || IsHostnameLikeChannel(youtubeName))
-                        youtubeName = "Imported Videos";
-                    bannerPath = bannerFromChannel ?? firstThumb;
-                    avatarPath = avatarFromChannel ?? firstThumb;
-                    groupUrl = items.FirstOrDefault(i => !string.IsNullOrWhiteSpace(i.ChannelUrl))?.ChannelUrl ?? group.Key;
-                }
-
-                var overrideEntry = ChannelOverrides.FirstOrDefault(e => string.Equals(e.ChannelUrl, group.Key, StringComparison.OrdinalIgnoreCase));
-                var nameOverride = overrideEntry is { IsOverridden: true } ? overrideEntry.DisplayName : null;
-
-                return new ChannelProject(
-                    youtubeName,
-                    bannerPath,
-                    avatarPath,
-                    videos,
-                    groupUrl,
-                    nameOverride);
-            })
-            .ToList();
-
-        return new TubeBurnProject("TubeBurn Project", settings, channels);
+        return new TubeBurnProject(ProjectName, settings, BuildChannels(forSaving));
     }
 
     public void SetToolStatuses(IEnumerable<ToolAvailability> tools)
@@ -824,7 +786,7 @@ public sealed class MainWindowViewModel : ObservableObject
                     tool.ToolName,
                     tool.IsAvailable ? "Available" : "Missing",
                     tool.ResolvedPath ?? tool.Message,
-                    tool.IsAvailable ? _availableBrush : _missingBrush));
+                    tool.IsAvailable ? _availableBrush : tool.ToolName is "ImgBurn" && !OperatingSystem.IsWindows() ? _pendingBrush : _missingBrush));
         }
 
         // Update backend option availability based on tool discovery.
@@ -863,7 +825,8 @@ public sealed class MainWindowViewModel : ObservableObject
         if (_selectedBurnBackend?.IsEnabled == false)
             SelectedBurnBackend = BurnBackends.FirstOrDefault(b => b.IsEnabled) ?? BurnBackends[0];
 
-        AddRecentActivity("Tool discovery refreshed.");
+        OnPropertyChanged(nameof(MissingToolsText));
+        OnPropertyChanged(nameof(HasMissingTools));
     }
 
     public void ShowCommandPreview(IEnumerable<DvdToolCommand> commands)
@@ -880,7 +843,7 @@ public sealed class MainWindowViewModel : ObservableObject
     {
         IsBusy = true;
         LastFailureDetail = string.Empty;
-        BuildStatus = "Preparing media pipeline.";
+        BuildStatus = "Starting.";
         CurrentStage = "Download";
         OverallProgress = 5;
         ResetPipelineStages();
@@ -892,7 +855,7 @@ public sealed class MainWindowViewModel : ObservableObject
         foreach (var item in Queue)
         {
             item.Status = "Queued";
-            item.Detail = "Awaiting bridge execution.";
+            item.Detail = "Waiting for its turn.";
             item.Progress = 0;
         }
     }
@@ -901,26 +864,20 @@ public sealed class MainWindowViewModel : ObservableObject
 
     public void ApplyResolvedMetadata(string url, string? title, string? channel, int? durationSeconds, double? aspectRatio = null)
     {
-        var item = Queue.FirstOrDefault(candidate => string.Equals(candidate.Url, url, StringComparison.OrdinalIgnoreCase));
-        if (item is null) return;
+        if (Queue.FirstOrDefault(candidate => string.Equals(candidate.Url, url, StringComparison.Ordinal)) is { } item)
+            ApplyResolvedMetadata(item, title, channel, durationSeconds, aspectRatio);
+    }
 
+    private void ApplyResolvedMetadata(QueuedVideoItem item, string? title, string? channel, int? durationSeconds, double? aspectRatio)
+    {
         if (!string.IsNullOrWhiteSpace(title))
-            item.Title = title;
-        if (!string.IsNullOrWhiteSpace(channel))
         {
-            item.Channel = channel;
-            if (item.IsFromPlaylist)
-            {
-                // Playlist-grouped videos: register the playlist itself as the sole
-                // override entry so the user can rename the group, instead of spamming
-                // one row per native channel.
-                UpsertChannelOverride(item.PlaylistUrl, item.PlaylistTitle);
-            }
-            else
-            {
-                UpsertChannelOverride(item.ChannelUrl, channel);
-            }
+            item.OriginalTitle = title;
+            if (!item.IsTitleEdited && !item.IsBeingRenamed)
+                item.Title = title;
         }
+        if (!string.IsNullOrWhiteSpace(channel))
+            item.Channel = channel;
         if (durationSeconds is > 0)
         {
             item.Duration = TimeSpan.FromSeconds(durationSeconds.Value).ToString(@"hh\:mm\:ss");
@@ -932,6 +889,7 @@ public sealed class MainWindowViewModel : ObservableObject
                 item.EstimatedSizeBytes = EstimateSizeFromBitrate(ParseVideoBitrate(SelectedVideoBitrate), durationSeconds.Value);
                 item.IsEstimating = false;
                 item.Detail = "Metadata resolved.";
+                item.Status = "Ready";
             }
         }
 
@@ -943,7 +901,7 @@ public sealed class MainWindowViewModel : ObservableObject
 
     public void UpdateQueueItemProgress(string url, string status, string detail, double progress)
     {
-        var item = Queue.FirstOrDefault(candidate => string.Equals(candidate.Url, url, StringComparison.OrdinalIgnoreCase));
+        var item = Queue.FirstOrDefault(candidate => string.Equals(candidate.Url, url, StringComparison.Ordinal));
         if (item is null)
         {
             return;
@@ -999,7 +957,7 @@ public sealed class MainWindowViewModel : ObservableObject
 
     public void RefreshItemSizeFromDisk(string url)
     {
-        var item = Queue.FirstOrDefault(candidate => string.Equals(candidate.Url, url, StringComparison.OrdinalIgnoreCase));
+        var item = Queue.FirstOrDefault(candidate => string.Equals(candidate.Url, url, StringComparison.Ordinal));
         if (item is not null && File.Exists(item.TranscodedPath))
         {
             item.EstimatedSizeBytes = new FileInfo(item.TranscodedPath).Length;
@@ -1019,15 +977,6 @@ public sealed class MainWindowViewModel : ObservableObject
         }
 
         RefreshMetrics();
-    }
-
-    public void NoteMediaPreparationSkipped(string reason)
-    {
-        SetStage("Download", "Done");
-        SetStage("Transcode", "Done");
-        BuildStatus = reason;
-        CurrentStage = "Transcode";
-        AddRecentActivity(reason);
     }
 
     public void MarkMediaPreparationFailed(string failedStage, string reason, string? failedUrl)
@@ -1052,17 +1001,17 @@ public sealed class MainWindowViewModel : ObservableObject
         foreach (var item in Queue)
         {
             var isFailedItem = !string.IsNullOrWhiteSpace(failedUrl)
-                && string.Equals(item.Url, failedUrl, StringComparison.OrdinalIgnoreCase);
+                && string.Equals(item.Url, failedUrl, StringComparison.Ordinal);
 
             if (isFailedItem)
             {
                 item.Status = "Failed";
                 item.Detail = reason;
             }
-            else if (item.Status is not "Done")
+            else if (item.Status is not ("Done" or "Converted"))
             {
-                item.Status = "Blocked";
-                item.Detail = $"Blocked by {failedStage.ToLowerInvariant()} failure.";
+                item.Status = "Waiting";
+                item.Detail = "The build stopped at another video.";
             }
         }
 
@@ -1074,7 +1023,7 @@ public sealed class MainWindowViewModel : ObservableObject
     public void MarkAuthoringStarted()
     {
         CurrentStage = "Author";
-        BuildStatus = "Authoring DVD structures.";
+        BuildStatus = "Making the menus and the disc image.";
         OverallProgress = Math.Max(OverallProgress, 70);
         SetStage("Download", "Done");
         SetStage("Transcode", "Done");
@@ -1103,7 +1052,7 @@ public sealed class MainWindowViewModel : ObservableObject
 
             foreach (var item in Queue)
             {
-                item.Status = "Authored";
+                item.Status = "Ready to burn";
                 item.Detail = "Included on the authored disc.";
                 item.Progress = 100;
             }
@@ -1120,7 +1069,7 @@ public sealed class MainWindowViewModel : ObservableObject
             foreach (var item in Queue)
             {
                 item.Status = "Ready";
-                item.Detail = "Queue prepared; build blocked by missing tools or bridge failure.";
+                item.Detail = "Converted. The disc could not be made.";
                 item.Progress = 35;
             }
 
@@ -1153,7 +1102,7 @@ public sealed class MainWindowViewModel : ObservableObject
 
         foreach (var item in Queue)
         {
-            item.Status = "Authored";
+            item.Status = "Ready to burn";
             item.Detail = "Reusing the previously authored disc.";
             item.Progress = 100;
         }
@@ -1206,6 +1155,13 @@ public sealed class MainWindowViewModel : ObservableObject
         RefreshMetrics();
     }
 
+    /// <summary>Tells the user something without affecting a build that may be running.</summary>
+    public void Notify(string message)
+    {
+        BuildStatus = message;
+        AddRecentActivity(message);
+    }
+
     public void EndBusy(string statusMessage)
     {
         IsBusy = false;
@@ -1230,11 +1186,13 @@ public sealed class MainWindowViewModel : ObservableObject
     public void SetOutputFolder(string folderPath)
     {
         OutputFolder = folderPath;
+        if (!IsBusy)
+            ResetPipelineStages();
         var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var item in Queue)
         {
-            var existingBase = Path.GetFileNameWithoutExtension(item.SourcePath);
+            var existingBase = Path.GetFileNameWithoutExtension(item.IsLocalFile ? item.TranscodedPath : item.SourcePath);
             if (string.IsNullOrWhiteSpace(existingBase))
             {
                 if (Uri.TryCreate(item.Url, UriKind.Absolute, out var uri))
@@ -1250,7 +1208,8 @@ public sealed class MainWindowViewModel : ObservableObject
             var uniqueBase = EnsureUniqueSlug(existingBase, usedNames);
             usedNames.Add(uniqueBase);
 
-            item.SourcePath = Path.Combine(OutputFolder, "downloads", $"{uniqueBase}.mp4");
+            if (!item.IsLocalFile)
+                item.SourcePath = Path.Combine(OutputFolder, "downloads", $"{uniqueBase}.mp4");
             item.TranscodedPath = Path.Combine(OutputFolder, "transcoded", $"{uniqueBase}{TranscodedExtension}");
         }
 
@@ -1332,27 +1291,42 @@ public sealed class MainWindowViewModel : ObservableObject
         if (project.Channels.Count == 0 || project.Videos.Count == 0)
         {
             BuildStatus = "Add videos to preview menus.";
+            _previewPages = [];
+            MenuPreviewImage = null;
+            OnPropertyChanged(nameof(HasPreviewPages));
             return;
         }
 
         var planner = new MenuHighlightPlanner();
-        var pages = new List<MenuPage>();
+        var pages = new List<(MenuPage Page, string MenuKey)>();
         var isMultiChannel = project.Channels.Count > 1;
 
         if (isMultiChannel)
         {
-            pages.AddRange(planner.BuildChannelSelectPages(project.Channels, project.Settings.MenuTitle));
+            pages.AddRange(planner.BuildChannelSelectPages(project.Channels, project.Settings.MenuTitle).Select(page => (page, MainMenuKey)));
         }
 
         for (var i = 0; i < project.Channels.Count; i++)
         {
             pages.AddRange(planner.BuildVideoSelectPages(
-                project.Channels[i], i + 1, isMultiChannel: isMultiChannel));
+                project.Channels[i], i + 1, isMultiChannel: isMultiChannel).Select(page => (page, MenuKeyOf(project.Channels[i]))));
         }
 
+        // Stay on the menu being looked at while the disc changes.
+        var (shownKey, shownPage) = _previewPageIndex < _previewPages.Count
+            ? (_previewPages[_previewPageIndex].MenuKey, _previewPages[_previewPageIndex].Page.PageNumber)
+            : (MainMenuKey, 1);
         _previewPages = pages;
-        _previewPageIndex = 0;
-        RenderCurrentPreviewPage(project.Settings.Standard);
+        ShowPreviewOf(shownKey, shownPage);
+    }
+
+    /// <summary>Shows a menu in the preview, or the first menu if that one does not exist.</summary>
+    public void ShowPreviewOf(string menuKey, int pageNumber = 1)
+    {
+        var index = _previewPages.FindLastIndex(entry =>
+            string.Equals(entry.MenuKey, menuKey, StringComparison.OrdinalIgnoreCase) && entry.Page.PageNumber <= pageNumber);
+        _previewPageIndex = Math.Max(0, index);
+        RenderCurrentPreviewPage(ParseStandard(SelectedVideoStandard));
     }
 
     public void PreviewPrevPage()
@@ -1373,14 +1347,18 @@ public sealed class MainWindowViewModel : ObservableObject
     {
         if (_previewPages.Count == 0) return;
 
-        var page = _previewPages[_previewPageIndex];
+        var (page, menuKey) = _previewPages[_previewPageIndex];
         var pngBytes = ParseMediaKind(SelectedDiscType).IsBluray
             ? SkiaMenuRenderer.RenderHdPng(page, SelectedFontFamily, SelectedFontSize)
             : SkiaMenuRenderer.RenderPreview(page, standard, SelectedFontFamily, SelectedFontSize);
 
         using var stream = new MemoryStream(pngBytes);
         MenuPreviewImage = new Bitmap(stream);
-        MenuPreviewLabel = $"{page.MenuId} (page {page.PageNumber}) — {_previewPageIndex + 1}/{_previewPages.Count}";
+        var pageCount = _previewPages.Count(entry => entry.MenuKey == menuKey);
+        MenuPreviewLabel = (menuKey == MainMenuKey ? "Main menu" : page.MenuId)
+            + (pageCount > 1 ? $", page {page.PageNumber} of {pageCount}" : "");
+        foreach (var submenu in Submenus)
+            submenu.IsPreviewed = string.Equals(submenu.Key, menuKey, StringComparison.OrdinalIgnoreCase);
 
         OnPropertyChanged(nameof(HasPreviewPages));
         OnPropertyChanged(nameof(CanPreviewPrev));
@@ -1393,62 +1371,42 @@ public sealed class MainWindowViewModel : ObservableObject
         RefreshMetrics();
     }
 
-    public void MoveQueueItem(QueuedVideoItem item, int direction)
-    {
-        var index = Queue.IndexOf(item);
-        var newIndex = index + direction;
-        if (index < 0 || newIndex < 0 || newIndex >= Queue.Count)
-            return;
-
-        Queue.Move(index, newIndex);
-    }
-
-    public void UpsertChannelOverride(string channelUrl, string resolvedName)
-    {
-        if (string.IsNullOrWhiteSpace(channelUrl) || string.IsNullOrWhiteSpace(resolvedName))
-            return;
-        if (IsHostnameLikeChannel(resolvedName))
-            return;
-
-        var entry = ChannelOverrides.FirstOrDefault(e => string.Equals(e.ChannelUrl, channelUrl, StringComparison.OrdinalIgnoreCase));
-        if (entry is not null)
-        {
-            entry.ResolvedName = resolvedName;
-        }
-        else
-        {
-            ChannelOverrides.Add(new ChannelOverrideEntry(channelUrl, resolvedName));
-        }
-    }
-
-    public string ResolveChannelDisplayName(string channelUrl, string fallback)
-    {
-        var entry = ChannelOverrides.FirstOrDefault(e => string.Equals(e.ChannelUrl, channelUrl, StringComparison.OrdinalIgnoreCase));
-        return entry?.DisplayName ?? fallback;
-    }
-
     public void ClearQueue()
     {
-        Queue.Clear();
-        ChannelOverrides.Clear();
+        using (BatchMenuChanges())
+        {
+            Submenus.Clear();
+            Queue.Clear();
+            ChannelOverrides.Clear();
+        }
         PendingUrls = string.Empty;
-        BuildStatus = "Queue cleared.";
+        BuildStatus = "List cleared.";
         ResetPipelineStages();
         CommandPreview.Clear();
         RefreshMetrics();
         AddRecentActivity(BuildStatus);
     }
 
+    /// <summary>An empty disc without a file, and every setting as in a newly started app.</summary>
+    public void StartNewProject()
+    {
+        ClearQueue();
+        LoadProject(CreateDefaultProject());
+        ProjectPath = null; // so that it isn't saved over the old one
+        BuildStatus = "New disc.";
+        MarkSaved();
+    }
+
     private void ResetPipelineStages()
     {
         PipelineStages.Clear();
-        PipelineStages.Add(new PipelineStageItem("Download", "Resolve source media with yt-dlp.", "Pending", _pendingBrush,
+        PipelineStages.Add(new PipelineStageItem("Download", "Fetch online videos", "Pending", _pendingBrush,
             cleanupFolder: Path.Combine(OutputFolder, "downloads")));
-        PipelineStages.Add(new PipelineStageItem("Transcode", "Convert videos to the format the disc needs.", "Pending", _pendingBrush,
+        PipelineStages.Add(new PipelineStageItem("Transcode", "Make the files the disc needs", "Pending", _pendingBrush,
             cleanupFolder: Path.Combine(OutputFolder, "transcoded")));
-        PipelineStages.Add(new PipelineStageItem("Author", "Build the menus and the disc image.", "Pending", _pendingBrush,
+        PipelineStages.Add(new PipelineStageItem("Author", "Menus and disc image", "Pending", _pendingBrush,
             cleanupFolder: Path.Combine(OutputFolder, ".tubeburn")));
-        PipelineStages.Add(new PipelineStageItem("Burn", "Write authored output to disc using native burner.", "Pending", _pendingBrush));
+        PipelineStages.Add(new PipelineStageItem("Burn", "Write the disc", "Pending", _pendingBrush));
         RefreshCleanupStates();
     }
 
@@ -1461,6 +1419,8 @@ public sealed class MainWindowViewModel : ObservableObject
         }
 
         stage.State = state;
+        if (state == "Needs attention")
+            stage.Detail = "Stopped here. The reason is above.";
         stage.AccentBrush = state switch
         {
             "Done" => _doneBrush,
@@ -1515,27 +1475,46 @@ public sealed class MainWindowViewModel : ObservableObject
     {
         if (stage.CleanupFolder is null || !Directory.Exists(stage.CleanupFolder))
         {
-            AddRecentActivity($"Nothing to clean for {stage.Name} — folder does not exist.");
+            AddRecentActivity($"{stage.Label}: nothing to clean up.");
             return;
         }
 
         try
         {
-            Directory.Delete(stage.CleanupFolder, recursive: true);
-            AddRecentActivity($"Cleaned {stage.Name} output: {stage.CleanupFolder}");
+            var deleted = new MadeFiles(Path.GetDirectoryName(stage.CleanupFolder)!).Delete(Path.GetFileName(stage.CleanupFolder), OriginalFiles());
+            AddRecentActivity(deleted > 0
+                ? $"{stage.Label}: cleaned up {CountOf(deleted, "file")} in {stage.CleanupFolder}"
+                : $"Nothing deleted. TubeBurn has no record of making the files in {stage.CleanupFolder}");
 
             // If we cleaned authored output, clear the last working directory reference.
             if (string.Equals(stage.Name, "Author", StringComparison.OrdinalIgnoreCase))
             {
                 LastAuthoredWorkingDirectory = string.Empty;
+                if (deleted > 0)
+                    ForgetFinishedDisc();
             }
         }
         catch (Exception ex)
         {
-            AddRecentActivity($"Cleanup failed for {stage.Name}: {ex.Message}");
+            // Some of the disc may be gone already.
+            if (stage.Name == "Author")
+            {
+                LastAuthoredWorkingDirectory = string.Empty;
+                ForgetFinishedDisc();
+            }
+            AddRecentActivity($"Cleanup failed for {stage.Label}: {ex.Message}");
         }
 
         RefreshCleanupStates();
+    }
+
+    /// <summary>The disc's files are gone, so nothing may still say it is ready to burn.</summary>
+    private void ForgetFinishedDisc()
+    {
+        foreach (var stage in PipelineStages.Where(static stage => stage is { Name: "Author", State: "Done" } or { Name: "Burn", State: "Ready" }))
+            SetStage(stage.Name, "Pending");
+        foreach (var item in Queue.Where(static item => item.Status == "Ready to burn"))
+            item.Status = "Converted";
     }
 
     /// <summary>
@@ -1629,6 +1608,7 @@ public sealed class MainWindowViewModel : ObservableObject
 
     private void RefreshMetrics()
     {
+        RefreshSpace();
         var anyEstimating = Queue.Any(item => item.IsEstimating);
         var totalBytes = Queue.Sum(item => item.EstimatedSizeBytes);
         var discCapacity = (double)ParseMediaKind(SelectedDiscType).CapacityBytes;
@@ -1709,7 +1689,7 @@ public sealed class MainWindowViewModel : ObservableObject
 
         RecentActivity.Insert(0, $"{DateTime.Now:HH:mm:ss}  {message}");
 
-        while (RecentActivity.Count > 5)
+        while (RecentActivity.Count > 100)
         {
             RecentActivity.RemoveAt(RecentActivity.Count - 1);
         }
@@ -1725,7 +1705,9 @@ public sealed class MainWindowViewModel : ObservableObject
                 Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
                 "TubeBurn",
                 "Output"),
-            PreferExternalAuthoring: false);
+            PreferExternalAuthoring: false,
+            BurnEnabled: true,
+            EjectAfterBurn: true);
 
         return new TubeBurnProject(
             "TubeBurn Project",
@@ -1764,13 +1746,18 @@ public sealed class MainWindowViewModel : ObservableObject
 
     private static VideoSource ToVideoSource(QueuedVideoItem item) =>
         new(item.Url, item.Title, item.ThumbnailPath, ParseDuration(item.Duration),
-            item.SourcePath, item.TranscodedPath, item.EstimatedSizeBytes, item.AspectRatio);
+            item.SourcePath, item.TranscodedPath, item.EstimatedSizeBytes, item.AspectRatio,
+            item.IsTitleEdited, item.MenuId.Length > 0, item.OriginalTitle,
+            item.MenuId.Length > 0
+                ? new VideoOrigin(item.Channel, item.ChannelUrl, item.PlaylistUrl, item.PlaylistTitle, item.PlaylistThumbnailPath)
+                : null);
 
     private static TimeSpan ParseDuration(string duration) =>
         TimeSpan.TryParse(duration, out var parsed) ? parsed : TimeSpan.Zero;
 
-    private static bool IsHostnameLikeChannel(string channel) =>
+    internal static bool IsHostnameLikeChannel(string channel) =>
         string.IsNullOrWhiteSpace(channel) ||
+        channel.Contains('@') && channel.Contains('.') && !channel.Contains(' ') || // some sites give the uploader's email address
         channel.Contains('.') && Uri.CheckHostName(channel.Replace("www.", "")) != UriHostNameType.Unknown;
 
     private static string CreateMediaBaseName(Uri uri, string originalUrl)
@@ -1810,17 +1797,6 @@ public sealed class MainWindowViewModel : ObservableObject
         }
 
         return $"{stem}-{ComputeShortHash(originalUrl)}";
-    }
-
-    private static string GetDisplaySlug(Uri uri, string mediaBaseName)
-    {
-        if (uri.Host.Contains("youtube.com", StringComparison.OrdinalIgnoreCase) ||
-            uri.Host.Contains("youtu.be", StringComparison.OrdinalIgnoreCase))
-        {
-            return mediaBaseName;
-        }
-
-        return mediaBaseName;
     }
 
     private static string GetQueryValue(string query, string key)
@@ -1976,7 +1952,7 @@ public sealed class MetricTile : ObservableObject
     }
 }
 
-public sealed class QueuedVideoItem : ObservableObject
+public sealed partial class QueuedVideoItem : ObservableObject
 {
     private string _title = string.Empty;
     private string _channel = string.Empty;
@@ -1994,6 +1970,7 @@ public sealed class QueuedVideoItem : ObservableObject
     private string _playlistTitle = string.Empty;
     private string _playlistThumbnailPath = string.Empty;
     private bool _isEstimating;
+    private long _estimatedSizeBytes;
 
     public string Url { get; init; } = string.Empty;
 
@@ -2007,6 +1984,29 @@ public sealed class QueuedVideoItem : ObservableObject
     {
         get => _title;
         set => SetProperty(ref _title, value);
+    }
+
+    /// <summary>The title as typed by the user, which metadata must not replace. Blank restores the original.</summary>
+    public string EditableTitle
+    {
+        get => Title;
+        set
+        {
+            var title = value?.Trim() ?? string.Empty;
+            if (title.Length == 0 && IsTitleEdited && OriginalTitle.Length > 0)
+            {
+                Title = OriginalTitle;
+                IsTitleEdited = false;
+                return;
+            }
+            if (title.Length == 0 || title == Title)
+            {
+                OnPropertyChanged();
+                return;
+            }
+            IsTitleEdited = true;
+            Title = title;
+        }
     }
 
     public string Channel
@@ -2105,7 +2105,11 @@ public sealed class QueuedVideoItem : ObservableObject
 
     public DvdAspectRatio AspectRatio { get; set; } = DvdAspectRatio.Wide16x9;
 
-    public long EstimatedSizeBytes { get; set; }
+    public long EstimatedSizeBytes
+    {
+        get => _estimatedSizeBytes;
+        set => SetProperty(ref _estimatedSizeBytes, value);
+    }
 }
 
 public sealed class ChannelOverrideEntry : ObservableObject
@@ -2142,7 +2146,7 @@ public sealed class ChannelOverrideEntry : ObservableObject
         set
         {
             if (SetProperty(ref _displayName, value))
-                IsOverridden = !string.Equals(_displayName, _resolvedName, StringComparison.Ordinal);
+                IsOverridden = !string.IsNullOrWhiteSpace(_displayName) && !string.Equals(_displayName, _resolvedName, StringComparison.Ordinal);
         }
     }
 
@@ -2165,11 +2169,13 @@ public sealed class PipelineStageItem : ObservableObject
     private bool _isRetryAvailable;
     private bool _isCleanupEnabled;
     private bool _isRedoable;
+    private string _stageDetail;
+    private double _stageProgress;
 
     public PipelineStageItem(string name, string detail, string state, IBrush accentBrush, string? cleanupFolder = null)
     {
         Name = name;
-        Detail = detail;
+        _stageDetail = detail;
         _state = state;
         _accentBrush = accentBrush;
         CleanupFolder = cleanupFolder;
@@ -2177,7 +2183,48 @@ public sealed class PipelineStageItem : ObservableObject
 
     public string Name { get; }
 
-    public string Detail { get; }
+    public string Detail
+    {
+        get => _stageDetail;
+        set => SetProperty(ref _stageDetail, value);
+    }
+
+    /// <summary>What the step is called on screen.</summary>
+    public string Label => Name switch { "Transcode" => "Convert", "Author" => "Make menus", _ => Name };
+
+    /// <summary>How far an active step has come, when known.</summary>
+    public double Progress
+    {
+        get => _stageProgress;
+        set
+        {
+            if (SetProperty(ref _stageProgress, value))
+                NotifyProgress();
+        }
+    }
+
+    public double BarValue => State is "Done" ? 100 : State is "Pending" or "Ready" or "Blocked" ? 0 : Progress;
+
+    public bool IsWorkingBlind => State == "Active" && (Name is "Author" or "Burn");
+
+    public string StateLabel => State switch
+    {
+        "Active" => IsWorkingBlind || Progress <= 0 ? "Working" : $"{Progress:0}%",
+        "Pending" => "Waiting",
+        "Needs attention" => "Failed",
+        "Blocked" => "Not started",
+        _ => State,
+    };
+
+    public bool IsFailed => State == "Needs attention";
+
+    private void NotifyProgress()
+    {
+        OnPropertyChanged(nameof(BarValue));
+        OnPropertyChanged(nameof(StateLabel));
+        OnPropertyChanged(nameof(IsWorkingBlind));
+        OnPropertyChanged(nameof(IsFailed));
+    }
 
     /// <summary>
     /// The folder path this stage's cleanup button deletes, or null if cleanup is not applicable.
@@ -2193,6 +2240,9 @@ public sealed class PipelineStageItem : ObservableObject
         {
             if (SetProperty(ref _state, value))
             {
+                if (value is "Pending" or "Active")
+                    _stageProgress = 0;
+                NotifyProgress();
                 OnPropertyChanged(nameof(IsStateVisible));
                 OnPropertyChanged(nameof(RerunLabel));
             }
@@ -2212,8 +2262,16 @@ public sealed class PipelineStageItem : ObservableObject
     public bool IsRedoable
     {
         get => _isRedoable;
-        set => SetProperty(ref _isRedoable, value);
+        set
+        {
+            if (SetProperty(ref _isRedoable, value))
+                OnPropertyChanged(nameof(CanRerun));
+        }
     }
+
+    public bool CanRerun => IsRedoable || IsRetryAvailable;
+
+    public bool IsAuthoring => Name == "Author";
 
     /// <summary>
     /// True when the stage failed and all prior stages are Done.
@@ -2226,6 +2284,7 @@ public sealed class PipelineStageItem : ObservableObject
         {
             if (SetProperty(ref _isRetryAvailable, value))
             {
+                OnPropertyChanged(nameof(CanRerun));
                 OnPropertyChanged(nameof(IsStateVisible));
                 OnPropertyChanged(nameof(RerunLabel));
             }
@@ -2245,6 +2304,22 @@ public sealed class PipelineStageItem : ObservableObject
 
 public sealed class ToolStatusItem : ObservableObject
 {
+    public bool IsAvailable => Status == "Available";
+
+    public string ShortDetail
+    {
+        get
+        {
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            return !IsForThisSystem ? "Windows only" : !IsAvailable ? "Not found" : home.Length > 1 && Detail.StartsWith(home, StringComparison.Ordinal) ? "~" + Detail[home.Length..] : Detail;
+        }
+    }
+
+    /// <summary>Tools that come with the system have no path to change.</summary>
+    public bool CanChange => Name is not "drutil" && IsForThisSystem;
+
+    private bool IsForThisSystem => Name is not "ImgBurn" || OperatingSystem.IsWindows();
+
     public ToolStatusItem(string name, string status, string detail, IBrush accentBrush)
     {
         Name = name;
@@ -2267,7 +2342,7 @@ public sealed class BurnButtonLabelConverter : Avalonia.Data.Converters.IValueCo
     public static readonly BurnButtonLabelConverter Instance = new();
 
     public object Convert(object? value, Type targetType, object? parameter, System.Globalization.CultureInfo culture)
-        => value is true ? "Build and Burn" : "Build Only";
+        => value is true ? "Burn disc" : "Build only";
 
     public object ConvertBack(object? value, Type targetType, object? parameter, System.Globalization.CultureInfo culture)
         => throw new NotSupportedException();

@@ -1,3 +1,4 @@
+using Avalonia.Headless.XUnit;
 using TubeBurn.Domain;
 using TubeBurn.DvdAuthoring;
 using TubeBurn.Infrastructure;
@@ -84,7 +85,7 @@ public sealed class MacDiscBurnTests
         }
     }
 
-    [Fact]
+    [AvaloniaFact]
     public void Burn_backend_selector_shows_drutil_on_macos()
     {
         if (!OperatingSystem.IsMacOS())

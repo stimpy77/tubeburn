@@ -64,7 +64,7 @@ public sealed class PlaylistResolverTests
         }
         """;
 
-        var result = MediaPipelineService.ParsePlaylistResolution("u", json);
+        var result = MediaPipelineService.ParsePlaylistResolution("https://www.youtube.com/playlist?list=P", json);
         Assert.NotNull(result);
         Assert.Equal("Fallback Channel", result!.Uploader);
     }
@@ -73,7 +73,7 @@ public sealed class PlaylistResolverTests
     public void Returns_null_when_no_entries()
     {
         const string json = """{ "title": "Empty", "entries": [] }""";
-        var result = MediaPipelineService.ParsePlaylistResolution("u", json);
+        var result = MediaPipelineService.ParsePlaylistResolution("https://www.youtube.com/playlist?list=P", json);
         Assert.Null(result);
     }
 
@@ -90,7 +90,7 @@ public sealed class PlaylistResolverTests
         var entries = string.Join(",", Enumerable.Range(1, 500).Select(i => $"{{\"id\":\"v{i}\"}}"));
         var json = $$"""{ "title": "Big", "entries": [{{entries}}] }""";
 
-        var result = MediaPipelineService.ParsePlaylistResolution("u", json);
+        var result = MediaPipelineService.ParsePlaylistResolution("https://www.youtube.com/playlist?list=P", json);
         Assert.NotNull(result);
         Assert.Equal(200, result!.VideoUrls.Count);
     }

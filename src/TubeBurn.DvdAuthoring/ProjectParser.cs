@@ -92,7 +92,9 @@ public sealed class DvdProjectParser
         string AvatarImagePath,
         IReadOnlyList<VideoDocument> Videos,
         string ChannelUrl = "",
-        string? ChannelNameOverride = null)
+        string? ChannelNameOverride = null,
+        SubmenuKind Kind = SubmenuKind.Channel,
+        string? PictureOverride = null)
     {
         public ChannelProject ToChannel() =>
             new(
@@ -101,7 +103,9 @@ public sealed class DvdProjectParser
                 AvatarImagePath,
                 Videos.Select(static video => video.ToVideo()).ToList(),
                 ChannelUrl,
-                ChannelNameOverride);
+                ChannelNameOverride,
+                Kind,
+                PictureOverride);
     }
 
     private sealed record VideoDocument(
@@ -111,7 +115,12 @@ public sealed class DvdProjectParser
         string Duration,
         string SourcePath,
         string TranscodedPath,
-        long EstimatedSizeBytes)
+        long EstimatedSizeBytes,
+        DvdAspectRatio AspectRatio = DvdAspectRatio.Wide16x9,
+        bool IsTitleEdited = false,
+        bool IsMoved = false,
+        string OriginalTitle = "",
+        VideoOrigin? Origin = null)
     {
         public VideoSource ToVideo() =>
             new(
@@ -121,6 +130,11 @@ public sealed class DvdProjectParser
                 TimeSpan.Parse(Duration),
                 SourcePath,
                 TranscodedPath,
-                EstimatedSizeBytes);
+                EstimatedSizeBytes,
+                AspectRatio,
+                IsTitleEdited,
+                IsMoved,
+                OriginalTitle,
+                Origin);
     }
 }
