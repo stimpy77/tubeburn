@@ -52,6 +52,16 @@ public partial class MainWindow
     private void OnViewSwitched(object? sender, RoutedEventArgs e) =>
         new AppPreferences(ViewModel.IsAdvanced).Save();
 
+    private async void OnInstallToolsClick(object? sender, RoutedEventArgs e)
+    {
+        var tools = ViewModel.InstallableTools.ToList();
+        if (tools.Count == 0)
+            return;
+        await new InstallToolsWindow(tools).ShowDialog(this);
+        ViewModel.SetToolStatuses(_toolDiscoveryService.Discover(ViewModel.BuildProject().Settings));
+        LookUpWithNewTools();
+    }
+
     private void OnShowToolsClick(object? sender, RoutedEventArgs e) => ViewModel.IsAdvanced = true;
 
     // ---- names ----

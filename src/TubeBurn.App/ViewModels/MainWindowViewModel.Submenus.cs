@@ -212,6 +212,13 @@ public sealed partial class MainWindowViewModel
 
     public bool HasMissingTools => MissingTools.Any();
 
+    /// <summary>The missing tools that TubeBurn can install here. A tool with a path of the user's own is left to the user.</summary>
+    public IEnumerable<string> InstallableTools => MissingTools.Where(tool =>
+        ToolInstaller.CanInstall(tool) &&
+        string.IsNullOrWhiteSpace(tool switch { "yt-dlp" => YtDlpToolPath, "ffmpeg" => FfmpegToolPath, _ => TsMuxerToolPath }));
+
+    public bool CanInstallTools => InstallableTools.Any();
+
     public string MissingToolsText => $"{string.Join(" and ", MissingTools)} not found. " +
         "TubeBurn needs yt-dlp for online videos, ffmpeg for every disc and tsMuxeR for Blu-ray.";
 
@@ -677,7 +684,7 @@ public sealed partial class MainWindowViewModel
             nameof(IsBusy) => [nameof(ShowBasicProgress), nameof(ProgressOrLength)],
             nameof(IsAdvanced) => [nameof(ShowBasicProgress), nameof(IsAdvancedChosen)],
             nameof(OverallProgress) or nameof(TotalLength) => [nameof(ProgressOrLength)],
-            nameof(SelectedDiscType) => [nameof(IsDvd5), nameof(IsDvd9), nameof(IsBluray), nameof(QualityLevel), nameof(MissingToolsText), nameof(HasMissingTools)],
+            nameof(SelectedDiscType) => [nameof(IsDvd5), nameof(IsDvd9), nameof(IsBluray), nameof(QualityLevel), nameof(MissingToolsText), nameof(HasMissingTools), nameof(CanInstallTools)],
             nameof(SelectedVideoBitrate) => [nameof(QualityLevel)],
             nameof(ForceWidescreen) or nameof(NormalizeResolution) => [nameof(NarrowVideoChoice), nameof(CanDarkenSides)],
             _ => [],

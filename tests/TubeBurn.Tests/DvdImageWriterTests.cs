@@ -18,6 +18,22 @@ public sealed class DvdImageWriterTests : IDisposable
 
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("/usr/bin/false")]
+    public async Task Takes_over_without_a_working_mkisofs(string? mkisofs)
+    {
+        if (OperatingSystem.IsWindows() && mkisofs is not null)
+            return;
+        AddSet("VIDEO_TS", "VIDEO_TS.VOB", sectors: [3], titleSets: 1);
+        AddSet("VTS_01_0", "VTS_01_{0}.VOB", sectors: [2, 7]);
+        Directory.CreateDirectory(Path.Combine(_root, "AUDIO_TS"));
+        var (expected, image) = (Path.Combine(_root, "expected.iso"), Path.Combine(_root, "disc.iso"));
+        DvdImageWriter.Write(_root, expected, CancellationToken.None);
+        Assert.Null(await NativeAuthoringPipeline.BuildIsoAsync(_root, image, mkisofs, CancellationToken.None));
+        Assert.Equal(new FileInfo(expected).Length, new FileInfo(image).Length);
+    }
+
     [Fact]
     public void Title_sets_are_stored_in_the_order_their_ifos_expect()
     {

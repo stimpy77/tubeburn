@@ -827,6 +827,7 @@ public sealed partial class MainWindowViewModel : ObservableObject
 
         OnPropertyChanged(nameof(MissingToolsText));
         OnPropertyChanged(nameof(HasMissingTools));
+        OnPropertyChanged(nameof(CanInstallTools));
     }
 
     public void ShowCommandPreview(IEnumerable<DvdToolCommand> commands)

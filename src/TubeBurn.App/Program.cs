@@ -1,5 +1,6 @@
 using Avalonia;
 using System;
+using TubeBurn.Infrastructure;
 
 namespace TubeBurn.App;
 
@@ -11,7 +12,7 @@ class Program
     [STAThread]
     public static void Main(string[] args)
     {
-        AddHomebrewToPath();
+        AddToolFoldersToPath();
         var logPath = AppLog.Initialize();
         AppLog.Info($"App starting. Log file: {logPath}");
 
@@ -43,13 +44,20 @@ class Program
             .WithInterFont()
             .LogToTrace();
 
-    /// <summary>An app opened from Finder doesn't get the shell's PATH, where yt-dlp looks for ffmpeg and deno.</summary>
-    private static void AddHomebrewToPath()
+    /// <summary>
+    /// TubeBurn and yt-dlp look for ffmpeg and deno there. An app opened from Finder doesn't get the shell's PATH,
+    /// and winget's folder is only on the PATH of programs started after the first installation.
+    /// </summary>
+    private static void AddToolFoldersToPath()
     {
-        if (!OperatingSystem.IsMacOS())
-            return;
-        var path = Environment.GetEnvironmentVariable("PATH") ?? "/usr/bin:/bin:/usr/sbin:/sbin";
-        var missing = new[] { "/opt/homebrew/bin", "/usr/local/bin" }.Except(path.Split(':'));
-        Environment.SetEnvironmentVariable("PATH", string.Join(':', missing.Prepend(path)));
+        string[] folders = OperatingSystem.IsMacOS() ? ["/opt/homebrew/bin", "/usr/local/bin", ExternalToolPathResolver.ToolsDirectory]
+            : OperatingSystem.IsWindows() ? [Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WinGet", "Links"), ExternalToolPathResolver.ToolsDirectory]
+            : [ExternalToolPathResolver.ToolsDirectory];
+        var path = Environment.GetEnvironmentVariable("PATH");
+        if (string.IsNullOrWhiteSpace(path) && !OperatingSystem.IsWindows())
+            path = "/usr/bin:/bin:/usr/sbin:/sbin";
+        // Without empty entries, which mean the current folder.
+        var known = (path ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
+        Environment.SetEnvironmentVariable("PATH", string.Join(Path.PathSeparator, known.Union(folders)));
     }
 }

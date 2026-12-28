@@ -598,7 +598,11 @@
         <Border Grid.Row="2" Background="#33260F" Padding="20,9" IsVisible="{Binding HasMissingTools}">
             <Grid ColumnDefinitions="*,Auto">
                 <TextBlock Text="{Binding MissingToolsText}" Foreground="#FFD08A" TextWrapping="Wrap" VerticalAlignment="Center" />
-                <Button Grid.Column="1" Classes="small" Content="Show tools" Click="OnShowToolsClick" IsVisible="{Binding IsBasic}" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="12,0,0,0">
+                    <Button Classes="small" Content="Show tools" Click="OnShowToolsClick" IsVisible="{Binding IsBasic}" />
+                    <Button x:Name="InstallToolsButton" Classes="small" Content="Install..." Click="OnInstallToolsClick"
+                            IsVisible="{Binding CanInstallTools}" IsEnabled="{Binding !IsBusy}" />
+                </StackPanel>
             </Grid>
         </Border>
         <Border Grid.Row="3" Background="#3A1A16" Padding="20,10" IsVisible="{Binding HasFailure}">

@@ -133,7 +133,7 @@ public sealed class NativeAuthoringPipeline : IDvdAuthoringBackend
         Directory.CreateDirectory(Path.Combine(request.WorkingDirectory, "AUDIO_TS"));
 
         var isoPath = Path.Combine(request.WorkingDirectory, "tubeburn.iso");
-        var isoError = await BuildIsoAsync(request.WorkingDirectory, isoPath, cancellationToken);
+        var isoError = await BuildIsoAsync(request.WorkingDirectory, isoPath, OperatingSystem.IsMacOS() ? FindMkisofs() : null, cancellationToken);
         var isoCreated = isoError is null;
 
         return new AuthoringResult(
@@ -335,7 +335,7 @@ public sealed class NativeAuthoringPipeline : IDvdAuthoringBackend
         Directory.CreateDirectory(Path.Combine(request.WorkingDirectory, "AUDIO_TS"));
 
         var isoPath = Path.Combine(request.WorkingDirectory, "tubeburn.iso");
-        var isoError = await BuildIsoAsync(request.WorkingDirectory, isoPath, cancellationToken);
+        var isoError = await BuildIsoAsync(request.WorkingDirectory, isoPath, OperatingSystem.IsMacOS() ? FindMkisofs() : null, cancellationToken);
         var isoCreated = isoError is null;
 
         return new AuthoringResult(
@@ -438,37 +438,44 @@ public sealed class NativeAuthoringPipeline : IDvdAuthoringBackend
     /// Attempts to build an ISO. Returns null on success, or an error message on failure.
     /// Authoring is still considered successful without an ISO — native burn uses VIDEO_TS directly.
     /// </summary>
-    private static async Task<string?> BuildIsoAsync(string dvdRootDirectory, string isoPath, CancellationToken cancellationToken)
+    internal static async Task<string?> BuildIsoAsync(string dvdRootDirectory, string isoPath, string? mkisofs, CancellationToken cancellationToken)
     {
         // An image of an earlier build must not survive, since burning uses whatever is there.
         // If it cannot be deleted, let the build fail.
         File.Delete(isoPath);
+        string? mkisofsError = null;
 
         try
         {
-            if (OperatingSystem.IsMacOS())
-                return await BuildIsoWithMkisofsAsync(dvdRootDirectory, isoPath, cancellationToken);
+            // Without mkisofs, or when it fails, TubeBurn's own writer takes over.
+            if (mkisofs is not null)
+            {
+                mkisofsError = await BuildIsoWithMkisofsAsync(mkisofs, dvdRootDirectory, isoPath, cancellationToken);
+                if (mkisofsError is null)
+                    return null;
+            }
 
             await Task.Run(() => DvdImageWriter.Write(dvdRootDirectory, isoPath, cancellationToken), cancellationToken);
             return null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return $"ISO creation failed: {ex.GetType().Name}: {ex.Message}";
+            return $"{mkisofsError}\nISO creation failed: {ex.GetType().Name}: {ex.Message}".TrimStart();
         }
     }
 
+    private static string? FindMkisofs() =>
+        (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+        .Prepend("/usr/local/bin").Prepend("/opt/homebrew/bin")
+        .Select(static folder => Path.Combine(folder, "mkisofs"))
+        .FirstOrDefault(File.Exists);
+
     private static async Task<string?> BuildIsoWithMkisofsAsync(
+        string mkisofsPath,
         string dvdRootDirectory,
         string isoPath,
         CancellationToken cancellationToken)
     {
-        var mkisofsPath = new[]
-        {
-            "/opt/homebrew/bin/mkisofs",
-            "/usr/local/bin/mkisofs",
-            "mkisofs",
-        }.FirstOrDefault(File.Exists) ?? "mkisofs";
         var videoTsPath = Path.GetFullPath(Path.Combine(dvdRootDirectory, "VIDEO_TS"));
         var audioTsPath = Path.GetFullPath(Path.Combine(dvdRootDirectory, "AUDIO_TS"));
         if (!Directory.Exists(videoTsPath) || !Directory.Exists(audioTsPath))

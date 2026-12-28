@@ -1,0 +1,39 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="TubeBurn.App.InstallToolsWindow"
+        Title="Install tools"
+        Icon="/Assets/tubeburn.ico"
+        Width="480"
+        SizeToContent="Height"
+        CanResize="False"
+        ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner"
+        Background="#141312">
+    <StackPanel Margin="24" Spacing="10">
+        <TextBlock x:Name="HeadingText" Foreground="White" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" />
+        <TextBlock x:Name="ToolsText" Foreground="#ABA39A" TextWrapping="Wrap" LineHeight="20" />
+        <StackPanel x:Name="ChoicePanel" Spacing="8" Margin="0,4,0,0">
+            <RadioButton x:Name="DownloadChoice" AutomationProperties.Name="Let TubeBurn download them" GroupName="How" IsChecked="True" IsCheckedChanged="OnChoiceChanged">
+                <StackPanel>
+                    <TextBlock Text="Let TubeBurn download them" Foreground="White" />
+                    <TextBlock Text="From their makers, into TubeBurn's own folder. Nothing else is needed."
+                               Foreground="#ABA39A" FontSize="12" TextWrapping="Wrap" />
+                </StackPanel>
+            </RadioButton>
+            <RadioButton x:Name="HomebrewChoice" AutomationProperties.Name="Use Homebrew" GroupName="How">
+                <StackPanel>
+                    <TextBlock Text="Use Homebrew" Foreground="White" />
+                    <TextBlock x:Name="HomebrewText" Foreground="#ABA39A" FontSize="12" TextWrapping="Wrap" />
+                </StackPanel>
+            </RadioButton>
+        </StackPanel>
+        <TextBlock x:Name="ProgressText" Foreground="White" TextWrapping="Wrap" IsVisible="False" AutomationProperties.LiveSetting="Polite" />
+        <ProgressBar x:Name="ProgressBar" Foreground="#FF6A3D" Height="6" IsVisible="False" AutomationProperties.Name="Install progress" />
+        <SelectableTextBlock x:Name="ErrorText" Foreground="#FFC2B8" TextWrapping="Wrap" IsVisible="False" MaxHeight="120" />
+        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" Margin="0,8,0,0">
+            <Button x:Name="CancelButton" Content="Cancel" Click="OnCancelClick" IsCancel="True" />
+            <Button x:Name="InstallButton" Content="Install" Click="OnInstallClick" IsDefault="True" Background="#FF6A3D" Foreground="#1A0E08"
+                    MinWidth="80" HorizontalContentAlignment="Center" />
+        </StackPanel>
+    </StackPanel>
+</Window>

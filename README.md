@@ -38,7 +38,7 @@
 - **Submenus** — Each YouTube channel or playlist gets a submenu named after it. Rename them, reorder them, choose their pictures, or make your own and drag any videos into them.
 - **Basic and Advanced views** — The same project with only the main choices, or with every setting and build step
 - **Projects** — Save a disc with all its settings and open it again later
-- **Native DVD authoring** — Generates compliant DVD-Video structure (IFO, VOB, menus) entirely in C#. A built-in image writer packages it into a UDF 1.02 + ISO 9660 image; macOS uses `mkisofs` for this.
+- **Native DVD authoring** — Generates compliant DVD-Video structure (IFO, VOB, menus) entirely in C#. A built-in image writer packages it into a UDF 1.02 + ISO 9660 image; macOS uses `mkisofs` for this when it is installed.
 - **Blu-ray authoring** — 1080p/1080i H.264 discs (BD-R, 25 GB) with the same two menu levels as the DVDs. Needs tsMuxeR.
 - **Interactive menus** — Two-level menu system: Channel Select → Video Select, with pagination, button highlights, and subpicture overlays
 - **Hardware-compatible output** — Produces DVD-Video discs playable on standalone DVD players, not just software players
@@ -65,30 +65,30 @@ Optional:
 
 #### Windows
 
-Install `ffmpeg` and `yt-dlp`, make them available on `PATH`, or configure their paths under Tools in TubeBurn's Advanced view. TubeBurn's Native author backend creates the DVD structure and ISO itself, and the **Native (IMAPI2)** burn backend writes that ISO using Windows' built-in burning APIs. No additional authoring or burning utility is required. ImgBurn is an optional fallback, enabled with `TB_ENABLE_IMGBURN_FALLBACK=1`.
+Choose **Install** in TubeBurn when it says that `ffmpeg` or `yt-dlp` is missing, which uses winget. Or install them yourself, make them available on `PATH`, or configure their paths under Tools in TubeBurn's Advanced view. TubeBurn's Native author backend creates the DVD structure and ISO itself, and the **Native (IMAPI2)** burn backend writes that ISO using Windows' built-in burning APIs. No additional authoring or burning utility is required. ImgBurn is an optional fallback, enabled with `TB_ENABLE_IMGBURN_FALLBACK=1`.
 
 The External author backend is also available when `dvdauthor` is installed and configured under Tools in the Advanced view.
 
 #### macOS
 
-Install the required media tools with Homebrew:
+When a tool is missing, TubeBurn shows an **Install** button. It can download the tools into its own folder, or use Homebrew. To install them yourself:
 
 ```bash
 brew install ffmpeg yt-dlp cdrtools
 ```
 
-`cdrtools` provides `mkisofs`, which TubeBurn's Native author backend uses to create the UDF ISO required for DVD burning. macOS provides `/usr/bin/drutil` for burning and verification; connect a compatible DVD writer and insert a writable disc. The optional External author backend additionally requires `dvdauthor` to be installed or configured under Tools in the Advanced view.
+`cdrtools` is optional. It provides `mkisofs`, the Native author backend's first choice for creating the DVD image; without it, or if it fails, TubeBurn uses its own image writer. macOS provides `/usr/bin/drutil` for burning and verification; connect a compatible DVD writer and insert a writable disc. The optional External author backend additionally requires `dvdauthor` to be installed or configured under Tools in the Advanced view.
 
 Both authoring backends work on macOS:
 
-- **Native** creates TubeBurn's menus and DVD structure, then packages only `VIDEO_TS` and `AUDIO_TS` into an ISO with `mkisofs`.
+- **Native** creates TubeBurn's menus and DVD structure, then packages only `VIDEO_TS` and `AUDIO_TS` into an ISO with `mkisofs` or TubeBurn's own image writer.
 - **External (dvdauthor)** delegates DVD structure creation to `dvdauthor`, then packages its `VIDEO_TS` with TubeBurn's own image writer.
 
 "Burn with" is **Native (drutil)** on macOS. It burns `tubeburn.iso` at the selected speed, verifies it, and ejects the disc.
 
 ## Download
 
-The [latest release](https://github.com/stimpy77/tubeburn/releases/latest) has TubeBurn for macOS and Windows, with .NET included. Install the tools under [Requirements](#requirements) first (you don't need the .NET SDK). To run it on Linux, build it from source.
+The [latest release](https://github.com/stimpy77/tubeburn/releases/latest) has TubeBurn for macOS and Windows, with .NET included. TubeBurn can install the tools it needs when you first open it. To run it on Linux, build it from source.
 
 The app isn't signed by Apple or Microsoft, so the system warns you the first time:
 

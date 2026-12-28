@@ -90,9 +90,11 @@ Menu rendering: SkiaSharp in Infrastructure generates PNG backgrounds → ffmpeg
 
 ### External Tool Integration
 
-`ExternalToolPathResolver` checks: configured path → OS default locations → system PATH. Tools: yt-dlp, ffmpeg, tsMuxeR (Blu-ray only; also looked for in the app data folder `TubeBurn/tools`), dvdauthor (fallback), mkisofs, growisofs, ImgBurn (Windows opt-in), VLC.
+`ExternalToolPathResolver` checks: configured path → OS default locations → system PATH. Tools: yt-dlp, ffmpeg, tsMuxeR (Blu-ray only; also looked for in the app data folder `TubeBurn/tools`), dvdauthor (fallback), mkisofs (Mac DVD images; `DvdImageWriter` takes over when it is missing or fails), growisofs, ImgBurn (Windows opt-in), VLC.
 
 `ExternalAuthoringBridge` provides a fallback authoring path via dvdauthor for A/B validation against the native engine.
+
+`ToolInstaller` installs missing tools (`InstallToolsWindow`): winget on Windows; on a Mac, Homebrew or checksum-verified downloads into `TubeBurn/tools`. `Program` adds the tool folders to PATH, so that yt-dlp finds ffmpeg and deno.
 
 ## Debugging DVD Menus with VLC Screenshots
 
