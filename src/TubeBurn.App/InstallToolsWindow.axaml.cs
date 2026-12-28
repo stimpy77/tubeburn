@@ -119,21 +119,22 @@ public partial class InstallToolsWindow : Window
 
     private Task InstallAsync(bool withHomebrew, IProgress<InstallProgress> progress, CancellationToken cancellationToken)
     {
-        AppLog.Info($"Installing {string.Join(", ", _tools)} {(withHomebrew ? "with Homebrew" : "without Homebrew")}.");
+        AppLog.Info($"Installing {string.Join(", ", _tools)} {(withHomebrew ? "with Homebrew" : ToolInstaller.CanDownload ? "by downloading" : "with winget")}.");
         if (InstallOverride is not null)
             return InstallOverride(withHomebrew, progress, cancellationToken);
         return Task.Run(async () =>
         {
             var installer = new ToolInstaller();
             // After a failure, only what is still missing.
-            var tools = _tools.Where(static tool => !ExternalToolPathResolver.Resolve(tool, null).IsAvailable).ToList();
+            var tools = _tools.Where(static tool => !IsInstalled(tool)).ToList();
             var packaged = tools.Where(ToolInstaller.IsPackaged).ToList();
             if (!ToolInstaller.CanDownload)
             {
                 if (packaged.Count > 0)
                     await installer.InstallWithWingetAsync(
                         ToolInstaller.FindWinget() ?? throw new InvalidOperationException("This Windows doesn't have winget. Get \"App Installer\" from the Microsoft Store first."),
-                        packaged, progress, cancellationToken);
+                        packaged, IsInstalled, progress, cancellationToken);
+                CheckInstalled(tools);
                 return;
             }
             var downloads = tools.ToList();
@@ -148,6 +149,7 @@ public partial class InstallToolsWindow : Window
                 downloads.Insert(0, "deno"); // yt-dlp needs it for YouTube. First, since only yt-dlp is looked for later.
             }
             await installer.DownloadAsync(downloads, progress, cancellationToken);
+            CheckInstalled(tools);
 
             // It has mkisofs, the first choice for making DVD images on a Mac. There is a fallback, so it may fail.
             if (withHomebrew && !ExternalToolPathResolver.Resolve("mkisofs", null).IsAvailable && _findHomebrew() is { } brew)
@@ -162,6 +164,21 @@ public partial class InstallToolsWindow : Window
                 }
             }
         }, cancellationToken);
+    }
+
+    private static bool IsInstalled(string tool)
+    {
+        ExternalToolPathResolver.RefreshPath();
+        return ExternalToolPathResolver.Resolve(tool, null).IsAvailable;
+    }
+
+    /// <summary>An installer that says it is done isn't enough.</summary>
+    private static void CheckInstalled(IEnumerable<string> tools)
+    {
+        var missing = tools.Where(static tool => !IsInstalled(tool)).ToList();
+        if (missing.Count > 0)
+            throw new InvalidOperationException(
+                $"The installation finished, but TubeBurn can't find {string.Join(" and ", missing)}. Restart TubeBurn, or choose the file under Tools in the Advanced view.");
     }
 
     private void ShowProgress(InstallProgress progress)

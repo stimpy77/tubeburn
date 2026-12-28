@@ -94,7 +94,7 @@ Menu rendering: SkiaSharp in Infrastructure generates PNG backgrounds → ffmpeg
 
 `ExternalAuthoringBridge` provides a fallback authoring path via dvdauthor for A/B validation against the native engine.
 
-`ToolInstaller` installs missing tools (`InstallToolsWindow`): winget on Windows; on a Mac, Homebrew or checksum-verified downloads into `TubeBurn/tools`. `Program` adds the tool folders to PATH, so that yt-dlp finds ffmpeg and deno.
+`ToolInstaller` installs missing tools (`InstallToolsWindow`): winget on Windows; on a Mac, Homebrew or checksum-verified downloads into `TubeBurn/tools`. `ExternalToolPathResolver.RefreshPath` adds the tool folders to PATH, so that yt-dlp finds ffmpeg and deno; winget may change the PATH in the registry instead of using its Links folder, which a running program only sees that way.
 
 ## Debugging DVD Menus with VLC Screenshots
 

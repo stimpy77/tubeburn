@@ -254,6 +254,56 @@ public sealed class SubmenuTests
     }
 
     [AvaloniaFact]
+    public void Only_real_changes_count_as_unsaved()
+    {
+        var model = new MainWindowViewModel();
+        var window = new MainWindow { DataContext = model };
+        window.Show();
+        Assert.False(model.IsEdited);
+
+        // Checking the tools and drives again changes nothing.
+        window.FindControl<Button>("DiscoverToolsButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        model.SetAvailableBurnDrives(["D:", "E:"]);
+        model.SetAvailableBurnDrives(["E:"]);
+        Assert.False(model.IsEdited);
+
+        // Neither do changes that were undone.
+        model.SelectedDiscType = "DVD-9";
+        Assert.True(model.IsEdited);
+        model.SelectedDiscType = "DVD-5";
+        Assert.False(model.IsEdited);
+        var submenu = model.AddSubmenu();
+        Assert.True(model.CheckForChanges());
+        model.RemoveSubmenu(submenu, withVideos: true);
+        Assert.False(model.CheckForChanges());
+
+        // Checking again doesn't hide a real change.
+        model.SelectedBurnDrive = "E:";
+        model.SetAvailableBurnDrives(["E:", "F:"]);
+        Assert.True(model.CheckForChanges());
+        Assert.Equal("E:", model.SelectedBurnDrive);
+        model.MarkSaved();
+
+        // A title that is looked up isn't an edit, also when there are others.
+        model.LoadProject(TwoChannels());
+        model.MenuTitle = "Edited";
+        var before = model.EditCount;
+        model.Queue[0].Title = "Looked up";
+        Assert.Equal(before, model.EditCount);
+        model.StartNewProject();
+
+        // Undone while the change was being written: the file now differs from the screen.
+        model.MenuTitle = "Written";
+        var (written, edits) = (model.BuildProject(forSaving: true), model.EditCount);
+        model.MenuTitle = "Select Channel";
+        model.MarkSaved(written, edits);
+        Assert.True(model.IsEdited);
+        model.MarkSaved();
+        window.Close();
+        Assert.False(window.IsVisible);
+    }
+
+    [AvaloniaFact]
     public async Task Closing_and_opening_ask_about_unsaved_changes()
     {
         var path = Path.Combine(Path.GetTempPath(), $"tubeburn-{Guid.NewGuid():N}.json");

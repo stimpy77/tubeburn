@@ -66,7 +66,7 @@ public partial class MainWindow : Window
         if (e.Cancel || _mayClose || DataContext is not MainWindowViewModel)
             return;
         FinishTypingName();
-        if (!ViewModel.IsEdited && _saving.CurrentCount > 0)
+        if (!ViewModel.CheckForChanges() && _saving.CurrentCount > 0)
             return;
         e.Cancel = true; // closed again once the question is answered or the file is written
         if (!_isClosing)
@@ -276,6 +276,7 @@ public partial class MainWindow : Window
 
     private void OnDiscoverToolsClick(object? sender, RoutedEventArgs e)
     {
+        ExternalToolPathResolver.RefreshPath();
         ViewModel.SetAvailableBurnDrives(DiscoverBurnDriveOptions());
         var tools = _toolDiscoveryService.Discover(ViewModel.BuildProject().Settings);
         ViewModel.SetToolStatuses(tools);
@@ -356,8 +357,7 @@ public partial class MainWindow : Window
                 if (ViewModel.ProjectNumber != number)
                     return; // another project was opened or started meanwhile
                 ViewModel.ProjectPath = path;
-                if (ViewModel.EditCount == edits)
-                    ViewModel.MarkSaved(); // nothing changed since
+                ViewModel.MarkSaved(project, edits);
                 ViewModel.Notify($"Saved to {path}");
                 return;
             }
@@ -391,7 +391,7 @@ public partial class MainWindow : Window
         if (_isAskingToSave)
             return false;
         FinishTypingName();
-        if (!ViewModel.IsEdited)
+        if (!ViewModel.CheckForChanges())
             return true;
         _isAskingToSave = true;
         try

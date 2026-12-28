@@ -774,7 +774,9 @@ public sealed partial class MainWindowViewModel : ObservableObject
         return new TubeBurnProject(ProjectName, settings, BuildChannels(forSaving));
     }
 
-    public void SetToolStatuses(IEnumerable<ToolAvailability> tools)
+    public void SetToolStatuses(IEnumerable<ToolAvailability> tools) => UpdateWithoutEditing(() => ShowToolStatuses(tools));
+
+    private void ShowToolStatuses(IEnumerable<ToolAvailability> tools)
     {
         ToolStatuses.Clear();
         var toolList = tools.ToList();
@@ -1260,6 +1262,11 @@ public sealed partial class MainWindowViewModel : ObservableObject
     public void SetAvailableBurnDrives(IEnumerable<string> drives)
     {
         ArgumentNullException.ThrowIfNull(drives);
+        UpdateWithoutEditing(() => ShowBurnDrives(drives));
+    }
+
+    private void ShowBurnDrives(IEnumerable<string> drives)
+    {
 
         var normalized = drives
             .Where(static drive => !string.IsNullOrWhiteSpace(drive))

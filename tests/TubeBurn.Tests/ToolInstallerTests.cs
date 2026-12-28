@@ -86,14 +86,23 @@ public sealed class ToolInstallerTests : IDisposable
     }
 
     [Fact]
+    public void Folders_added_to_the_path_come_last_and_only_once() =>
+        Assert.Equal(["/a", "/b", "/c"], ExternalToolPathResolver.MergePath(["/a", "/b"], ["/b", "/c", "/c"]));
+
+    [Fact]
     public async Task Homebrew_and_winget_are_asked_for_each_tool()
     {
         var progress = new Progress<InstallProgress>();
         await Installer().InstallWithHomebrewAsync("/brew", ["ffmpeg", "cdrtools"], progress, CancellationToken.None);
-        await Installer().InstallWithWingetAsync("winget", ["ffmpeg", "yt-dlp"], progress, CancellationToken.None);
+        await Installer().InstallWithWingetAsync("winget", ["ffmpeg", "yt-dlp"], _ => false, progress, CancellationToken.None);
         Assert.Equal(["/brew install ffmpeg", "/brew install cdrtools"], _runner.Calls.Take(2));
         Assert.Contains("--exact --id Gyan.FFmpeg", _runner.Calls[2]);
         Assert.Contains("--exact --id yt-dlp.yt-dlp", _runner.Calls[3]);
+
+        // Its yt-dlp package brings ffmpeg along.
+        _runner.Calls.Clear();
+        await Installer().InstallWithWingetAsync("winget", ["yt-dlp", "ffmpeg"], tool => tool == "ffmpeg" && _runner.Calls.Count > 0, progress, CancellationToken.None);
+        Assert.Contains("yt-dlp.yt-dlp", Assert.Single(_runner.Calls));
 
         _runner.Result = new ExternalToolRunResult(1, "", "Error: no space left");
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>

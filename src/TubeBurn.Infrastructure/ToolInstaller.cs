@@ -57,10 +57,12 @@ public sealed partial class ToolInstaller(HttpClient http, IExternalToolRunner r
 
     /// <inheritdoc cref="InstallWithHomebrewAsync"/>
     public async Task InstallWithWingetAsync(
-        string winget, IEnumerable<string> tools, IProgress<InstallProgress> progress, CancellationToken cancellationToken)
+        string winget, IEnumerable<string> tools, Func<string, bool> isInstalled, IProgress<InstallProgress> progress, CancellationToken cancellationToken)
     {
         foreach (var tool in tools)
         {
+            if (isInstalled(tool))
+                continue; // yt-dlp brings its own ffmpeg along
             progress.Report(new InstallProgress($"Windows is installing {tool}. This can take a few minutes."));
             await RunAsync(winget,
                 ["install", "--exact", "--id", tool == "ffmpeg" ? "Gyan.FFmpeg" : "yt-dlp.yt-dlp", "--source", "winget",

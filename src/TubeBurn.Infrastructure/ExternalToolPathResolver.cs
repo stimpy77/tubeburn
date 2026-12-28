@@ -11,6 +11,35 @@ public static class ExternalToolPathResolver
     public static string ToolsDirectory { get; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TubeBurn", "tools");
 
+    /// <summary>
+    /// Adds the folders where tools get installed to this program's PATH, where yt-dlp looks for ffmpeg and deno too.
+    /// An app opened from Finder doesn't get the shell's PATH, and a running program doesn't notice that an installer
+    /// such as winget changed the PATH in Windows. So call this again when tools may have been installed.
+    /// </summary>
+    public static void RefreshPath()
+    {
+        IEnumerable<string> folders = OperatingSystem.IsMacOS() ? ["/opt/homebrew/bin", "/usr/local/bin"]
+            : OperatingSystem.IsWindows() ?
+            [
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WinGet", "Links"),
+                .. Folders(Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.Machine)),
+                .. Folders(Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User)),
+            ]
+            : [];
+        var path = Environment.GetEnvironmentVariable("PATH");
+        if (string.IsNullOrWhiteSpace(path) && !OperatingSystem.IsWindows())
+            path = "/usr/bin:/bin:/usr/sbin:/sbin";
+        Environment.SetEnvironmentVariable("PATH", string.Join(Path.PathSeparator, MergePath(Folders(path), folders.Append(ToolsDirectory))));
+    }
+
+    /// <summary>What is on the PATH already keeps its place.</summary>
+    internal static IEnumerable<string> MergePath(IEnumerable<string> path, IEnumerable<string> more) =>
+        path.Union(more, OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+    // Without empty entries, which mean the current folder.
+    private static string[] Folders(string? path) =>
+        (path ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
     public static ToolResolutionResult Resolve(string toolName, string? configuredPath)
     {
         if (!string.IsNullOrWhiteSpace(configuredPath))

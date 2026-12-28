@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
@@ -40,6 +41,7 @@ public sealed partial class MainWindowViewModel
     private readonly HashSet<QueuedVideoItem> _watchedItems = [];
     private string _projectName = UntitledProject;
     private bool _isEdited;
+    private string? _savedState;
     private bool _isAdvanced = true;
     private int _batchDepth;
     private bool? _batchMarksEdited;
@@ -84,14 +86,51 @@ public sealed partial class MainWindowViewModel
         {
             if (value)
                 EditCount++;
+            else
+                _savedState = CurrentState();
             SetProperty(ref _isEdited, value);
         }
+    }
+
+    /// <summary>What a project file would hold now.</summary>
+    private string CurrentState() => JsonSerializer.Serialize(BuildProject(forSaving: true));
+
+    /// <summary>Whether saving would make a difference. Changes that were undone don't count.</summary>
+    public bool CheckForChanges()
+    {
+        if (IsEdited && CurrentState() == _savedState)
+            IsEdited = false;
+        return IsEdited;
+    }
+
+    /// <summary>For updates that TubeBurn makes by itself, such as listing the drives. They are no reason to save.</summary>
+    private void UpdateWithoutEditing(Action update)
+    {
+        var wasEdited = IsEdited;
+        update();
+        if (!wasEdited)
+            IsEdited = false;
     }
 
     /// <summary>Goes up with every change, to tell whether anything changed while saving.</summary>
     public int EditCount { get; private set; }
 
     public void MarkSaved() => IsEdited = false;
+
+    /// <param name="project">What was written.</param>
+    /// <param name="editCount">The <see cref="EditCount"/> of that moment.</param>
+    public void MarkSaved(TubeBurnProject project, int editCount)
+    {
+        if (EditCount == editCount)
+        {
+            MarkSaved();
+            return;
+        }
+        // Something changed while the file was being written, perhaps back to what was saved before.
+        _savedState = JsonSerializer.Serialize(project);
+        IsEdited = true;
+        CheckForChanges();
+    }
 
     /// <summary>The file this project was opened from or saved to, which Save writes to again.</summary>
     public string? ProjectPath
@@ -650,7 +689,8 @@ public sealed partial class MainWindowViewModel
                 SyncSubmenus();
                 break;
             case nameof(QueuedVideoItem.Title):
-                IsEdited |= sender is QueuedVideoItem { IsTitleEdited: true };
+                if (sender is QueuedVideoItem { IsTitleEdited: true })
+                    IsEdited = true;
                 NotifyMenusChanged();
                 break;
             case nameof(QueuedVideoItem.ThumbnailPath) or nameof(QueuedVideoItem.ChannelBannerPath)
@@ -675,7 +715,11 @@ public sealed partial class MainWindowViewModel
         if (e.PropertyName is null)
             return;
         if (SavedProperties.Contains(e.PropertyName))
+        {
             IsEdited = true;
+            if (_batchDepth == 0)
+                CheckForChanges();
+        }
         if (MenuPictureProperties.Contains(e.PropertyName))
             NotifyMenusChanged();
         string[] dependents = e.PropertyName switch
